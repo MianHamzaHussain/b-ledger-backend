@@ -115,5 +115,6 @@ const STATUS_WORDS = {
   [ORDER_STATUS.CANCELLED]: 'Cancelled',
   [ORDER_STATUS.RETURNED]: 'Returned',
   [ORDER_STATUS.EXCHANGED]: 'Exchanged',
-  [ORDER_STATUS.REFUNDED]: 'Refunded'
+  [ORDER_STATUS.REFUNDED]: 'Refunded',
+  [ORDER_STATUS.VOIDED]: 'Taken back — recorded by mistake'
 };

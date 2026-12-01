@@ -267,7 +267,7 @@ export const getCustomerHistory = asyncHandler(async (req, res) => {
 
   const [stats, orders] = await Promise.all([
     customerStats(customer.business, [customer._id]),
-    Order.find({ business: customer.business, customer: customer._id })
+    Order.find({ business: customer.business, customer: customer._id, status: { $ne: 'voided' } })
       .select(HISTORY_ROW_FIELDS)
       .sort({ createdAt: -1 })
       .skip((page - 1) * limit)

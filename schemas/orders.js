@@ -167,6 +167,15 @@ export const orderLoadSheetSchema = z.object({
   orderIds: z.array(id).min(1, 'Choose at least one order').max(100)
 });
 
+/** Taking an order back as recorded-by-mistake: the person's own words, kept on the order. */
+export const orderVoidSchema = z.object({
+  reason: z
+    .string()
+    .trim()
+    .min(3, 'Say why it is being taken back')
+    .max(200, 'Keep the reason under 200 characters')
+});
+
 /** The customer kept some pieces of a delivered order and sent the others back. */
 export const orderPartialReturnSchema = z.object({
   lines: z

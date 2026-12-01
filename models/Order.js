@@ -336,6 +336,23 @@ const OrderSchema = new mongoose.Schema(
     },
     /** Every status change with its optional reason — the order's timeline. */
     statusHistory: { type: [StatusEventSchema], default: [] },
+    /**
+     * Set when the order was taken back as recorded-by-mistake (utils/voidOrder.js): who, when, why, and the status it
+     * had. The record, its number and its Shopify ids stay, so nothing is re-imported and no number is reused.
+     */
+    voided: {
+      type: new mongoose.Schema(
+        {
+          by: { type: mongoose.Schema.ObjectId, ref: 'User' },
+          at: { type: Date },
+          reason: { type: String, maxlength: 200 },
+          previousStatus: { type: String }
+        },
+        { _id: false }
+      )
+    },
+    /** Held while a void is running, so two taps cannot both reverse the order. A claim older than 10 minutes is stale. */
+    voidingAt: { type: Date },
     /** Set when the order was entered for a blocked customer with "create anyway" — who, when, why they were blocked. */
     blockedOverride: {
       type: new mongoose.Schema(
@@ -708,6 +725,11 @@ export const isCounterSale = order => !order.courier && order.source === SALES_C
  * A cancelled or returned order uses none of it.
  */
 function deriveCustomerMoney(order) {
+  // A voided order never happened: every entry it made was reversed, so nothing is owed back either way.
+  if (order.status === ORDER_STATUS.VOIDED) {
+    order.refundDuePaisa = 0;
+    return;
+  }
   const totalPaisa = Math.round(order.total * 100);
   if (!isCounterSale(order)) {
     const heldPaisa = heldPaisaOf(order);

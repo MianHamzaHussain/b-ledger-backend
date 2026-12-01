@@ -67,6 +67,7 @@ import {
 } from '../utils/customCost.js';
 import { upsertCustomerParty } from '../utils/customerParty.js';
 import { refundQuote, refundReturn } from '../utils/refundReturn.js';
+import { planVoid, voidOrder } from '../utils/voidOrder.js';
 import { putScratchInStock, scratchLines, takeScratchBack } from '../utils/scratchStock.js';
 import {
   assertExchangeable,
@@ -1473,6 +1474,9 @@ export const updateOrderPayment = asyncHandler(async (req, res, next) => {
   const order = req.resource;
   const { paymentStatus } = req.body;
 
+  if (order.status === ORDER_STATUS.VOIDED) {
+    return next(new ErrorResponse('This order was taken back — it has no payment to change', 400));
+  }
   if (!Object.values(PAYMENT_STATUS).includes(paymentStatus)) {
     return next(new ErrorResponse('Invalid payment status', 400));
   }
@@ -2076,6 +2080,26 @@ export const addOrderRefund = asyncHandler(async (req, res) => {
 export const deleteOrderMoney = asyncHandler(async (req, res) => {
   const order = req.resource;
   await removeCustomerMoney(order, req.params.rowId, req.user.id);
+  res.status(200).json({ success: true, data: order });
+});
+
+/**
+ * @desc   What taking this order back would do — the entries reversed, the stock moved, the money effect — and why
+ *         it can not be done if it can not. Posts nothing.
+ * @route  GET /api/v1/orders/:id/void-preview  (orders:delete — scoped)
+ */
+export const getVoidPreview = asyncHandler(async (req, res) => {
+  const data = await planVoid(req.resource);
+  res.status(200).json({ success: true, data });
+});
+
+/**
+ * @desc   Take an order back as recorded by mistake: every entry it made is reversed, its stock is put right and
+ *         it stays on file as Voided, with the reason. Never a delete (utils/voidOrder.js).
+ * @route  POST /api/v1/orders/:id/void  (orders:delete — scoped)
+ */
+export const voidOrderById = asyncHandler(async (req, res) => {
+  const order = await voidOrder(req.resource, { reason: req.body.reason, userId: req.user.id });
   res.status(200).json({ success: true, data: order });
 });
 

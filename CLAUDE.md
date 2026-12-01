@@ -1422,6 +1422,40 @@ book value, sale in rupees). `asset-sale` is a hand-entered kind (`HAND_KINDS`):
 (and snapshots them). `npm run assets:import` (dry run, then `-- --apply`; `utils/importFixedAssets.js`) lists earlier purchases that
 have no asset behind them and reports the depreciation ever posted per business — **clear first, import after**. Delete it once run.
 
+### 10.14 Taking back an order recorded by mistake — "void" (Round 18, `utils/voidOrder.js`)
+
+Delivered, returned and refunded are final (`ORDER_TRANSITIONS`), and there is no order delete — so a wrong tap (a sheet
+order marked **Paid** instead of returned, then **Refund**) had no way out and left a refund due nothing could clear. A
+**void** says "this never happened", the way accounting software does, **never a delete**:
+
+- `GET /orders/:id/void-preview` (posts nothing) and `POST /orders/:id/void { reason }`, both `orders:delete` (a new action,
+  "take back an order that was recorded by mistake"), scoped. **Admin only by default:** `OWNER_ACCESS.orders` is now an explicit
+  `read/create/update` list, so a Business Owner is not given it until an Admin chooses.
+- **Every entry the order made is reversed** — found by `source.ref === order id` (plus its explicit links), minus reversals and
+  entries already reversed (an un-marked Paid) — by `reverseEntry`, with the memo "Taken back: order #N — reason". `reverseEntry`
+  dates the mirror **today** and does not check the lock, which is the standard void: **a locked week keeps its reported figures** and
+  the correction lands in the open period. So an old order voids fine; the one lock rule is that **today** must not be locked
+  (`latestLock`).
+- **Stock is put right as if the order never existed** (`stockToPutBack`): held statuses (created … dispatched) and delivered put
+  back what the order took, less pieces already sent back; returned / refunded / cancelled gave theirs back already, so nothing is
+  added twice. Invariant: afterwards every account balance and the shelf are what they were before the order was taken
+  (`test/voidOrder.test.js` asserts it account by account).
+- **The record stays**: status `voided` (terminal, reached only through the endpoint), `Order.voided { by, at, reason,
+  previousStatus }`, the number, `clientRef` and `shopifyOrderIds` untouched — so the Shopify sync never re-imports it and no number
+  is reused. `deriveCustomerMoney` sets `refundDuePaisa` to 0. Refund, advance, remove-money and un/mark-paid refuse a voided order
+  (a second reversal would double-count).
+- **Refused, in words, naming what to undo first** (`refusalFor`; nothing is posted): already voided; part of an exchange or swap
+  (or an order made by one); **dispatched on a courier** (cancel the parcel or mark it returned first); settled on a **courier
+  invoice** or a **PostEx receipt**; money **kept as credit** on the customer's Khata; paid from the customer's Khata; **material
+  costs or made-from-scratch stock** (remove them on the order first — not handled by the void); **today is locked**.
+- **No transactions here, so**: everything refusable is checked first; the work is **claimed** in one conditional write
+  (`voidingAt`, stale after 10 minutes) so two taps make one void; and if a step fails the mirror entries it made are deleted
+  (nothing else has seen them) and the stock is taken out again (`unwind`). `voidDeps.beforeStock` lets a test fail half-way.
+- **Left out everywhere a voided order would lie**: the Orders list hides it unless `?status=voided` (`middlewares/hideVoided.js`,
+  after `can()`), `orderSummary` and `customerStats` and the customer history ignore it. A new status leaves `$in` lists by itself;
+  any code that counts by `$ne` / `$nin` / a group by status must be checked when it is added.
+- Not built: a notification (the order's timeline and the journal carry it), and an "undo the void".
+
 ### 10.12 TCS (2026-10-29) — built from the guide, not yet proven live
 
 - `utils/couriers/tcs.js` is a second adapter behind the same interface as PostEx (`cities, addresses,

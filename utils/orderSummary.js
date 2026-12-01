@@ -14,7 +14,11 @@ import { pakistanDay, startOfPakistanDay, endOfPakistanDay } from './pakistanDay
 export const orderSummary = async (business, now = new Date()) => {
   const day = pakistanDay(now);
   const today = { $gte: startOfPakistanDay(day), $lte: endOfPakistanDay(day) };
-  const scope = { business: new mongoose.Types.ObjectId(String(business)) };
+  // A voided order never happened — it counts nowhere (the statuses asked for below leave it out by themselves).
+  const scope = {
+    business: new mongoose.Types.ObjectId(String(business)),
+    status: { $ne: 'voided' }
+  };
 
   const [
     createdToday,

@@ -20,7 +20,8 @@ export const OWNER_ACCESS = {
   // Categories are shared by every business (not scoped to one), so an owner may look but not change them.
   categories: ['read'],
   products: 'all',
-  orders: 'all',
+  // Not `delete`: taking an order back reverses its money for good, so an Admin gives it to a particular owner.
+  orders: ['read', 'create', 'update'],
   customers: 'all',
   parties: 'all',
   integrations: 'all',
