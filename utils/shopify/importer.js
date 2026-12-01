@@ -205,7 +205,9 @@ const mergeInto = async (actor, order, mapped, items) => {
           product: i.product,
           variantId: i.variantId,
           quantity: i.quantity,
-          unitPrice: i.unitPrice
+          unitPrice: i.unitPrice,
+          // The line keeps the brand it has — left out, the edit would put the article's back on a line a person changed.
+          brand: i.brand ?? null
         })),
         ...items
       ],

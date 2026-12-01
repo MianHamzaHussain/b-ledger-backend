@@ -339,6 +339,20 @@ test('an article’s brand: set, kept when an edit leaves it out, cleared only b
   );
 });
 
+test('"none" is really removed from the query even when req.query is Express 5’s re-parsing getter', async () => {
+  // Express 5 builds req.query afresh on every read; a `delete` on it would vanish and "none" would reach the database.
+  const req = { accessFilter: {} };
+  Object.defineProperty(req, 'query', {
+    get: () => ({ brand: 'none', search: 'kurta' }),
+    configurable: true,
+    enumerable: true
+  });
+  brandNone(req, {}, () => {});
+  assert.deepEqual(req.query, { search: 'kurta' });
+  assert.deepEqual(req.query, { search: 'kurta' }, 'and it stays that way on a second read');
+  assert.deepEqual(req.accessFilter, { brand: null });
+});
+
 test('the Stock list can be narrowed to one brand or to articles with none', async () => {
   const biz = await makeBusiness();
   const glow = (await make('Glow', biz._id)).body.data;

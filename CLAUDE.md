@@ -1479,7 +1479,8 @@ business**, linked to an article by id (optional), and — from the order step �
 - **An article's brand** (`Product.brand`): optional; must be an active brand of the article's own business (`assertBrandOf`, 400
   "Choose a brand from this business" — also for a bad id). An edit that leaves `brand` out keeps it, `null` clears it, and a brand
   that was hidden after it was chosen stays on that article but cannot be newly chosen. The Stock list populates `brand` and
-  filters `?brand=<id>` or `?brand=none` (`middlewares/brandNone.js`).
+  filters `?brand=<id>` or `?brand=none` (`middlewares/brandNone.js`, which replaces `req.query` with `defineProperty` — Express 5 re-reads it
+  from the URL on every access, so a `delete` on it does nothing; it only worked because `express-xss-sanitizer` happens to pin it first).
 - **An order line's brand** (`Order.items[].brand` + `brandName`, built in `buildLineItems`, so create, edit, replacement and swap all
   follow one rule). A line sent **without** a `brand` takes the article's (only if that brand is still active — a hidden one is not
   carried onto new lines); an **id** is another of this business's active brands (a 400 otherwise, before any stock is reserved);
@@ -1487,7 +1488,9 @@ business**, linked to an article by id (optional), and — from the order step �
   brand puts "Brand changed on <article>" (from → to) on the timeline. `brandName` is a **snapshot like `productName`**:
   `renameBrandOnOpenOrders` (called by `PUT /brands/:id` when the name changes) renames it on orders in `BEFORE_DISPATCH` only —
   dispatched and later orders keep what they went out under. Custom-work lines carry no brand (v1). The Shopify importer builds
-  orders through the same handler, so a matched article's brand arrives by itself; Shopify's own `vendor` is not mapped.
+  orders through the same handler, so a matched article's brand arrives by itself; Shopify's own `vendor` is not mapped. A second
+  Shopify order **merged** into an open one re-sends the existing lines **with their brand** (`brand: i.brand ?? null`), or the edit would put
+  the article's brand back on a line a person had changed (tested).
 - **The Orders list** carries `items.brandName`, searches it (`ORDER_SEARCH_FIELDS`), and filters `?items.brand=<id>`
   (`{ business, items.brand }` index) — a parcel with two brands appears under both.
 - **The courier slip** (`contents()` in `utils/couriers/booking.js`): with `Business.brandOnSlip` on (the default; the parcel preview

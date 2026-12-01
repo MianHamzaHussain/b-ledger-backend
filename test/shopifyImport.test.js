@@ -11,6 +11,7 @@ import Notification from '../models/Notification.js';
 import ShopifyConnection from '../models/ShopifyConnection.js';
 import ShopifyHold from '../models/ShopifyHold.js';
 import ShopifyVariantLink from '../models/ShopifyVariantLink.js';
+import Brand from '../models/Brand.js';
 import { encryptSecret } from '../utils/secretBox.js';
 import { importOrder, retryHolds } from '../utils/shopify/importer.js';
 import { syncConnection } from '../utils/shopify/sync.js';
@@ -141,6 +142,40 @@ test('an order cancelled in Shopify, or placed before it was connected, is left 
 });
 
 // ── the same person, twice ───────────────────────────────────────────────────
+
+test('a Shopify order brings the article’s brand; a second one merged in never resets a brand a person changed', async () => {
+  const glow = await Brand.create({
+    business: biz._id,
+    name: 'Glow',
+    nameKey: 'glow',
+    createdBy: userId
+  });
+  await Product.updateOne({ _id: product._id }, { brand: glow._id });
+
+  const first = await importOrder(connection, orderNode({ number: 51486 }), actor);
+  let order = await Order.findById(first.orderId);
+  assert.equal(order.items[0].brandName, 'Glow', 'the matched article’s brand arrives by itself');
+
+  // Someone took the brand off that line before the call.
+  await Order.updateOne(
+    { _id: order._id },
+    { $unset: { 'items.0.brand': 1, 'items.0.brandName': 1 } }
+  );
+
+  const second = await importOrder(
+    connection,
+    orderNode({ number: 51487, variantTitle: 'L', price: 14000, address: 'house 190 block-b' }),
+    actor
+  );
+  assert.equal(second.result, 'merged');
+  order = await Order.findById(first.orderId);
+  assert.equal(
+    order.items[0].brandName,
+    undefined,
+    'the line a person changed stays as they left it'
+  );
+  assert.equal(order.items[1].brandName, 'Glow', 'the new line takes the article’s brand');
+});
 
 test('the same person ordering twice the same day to the same address becomes ONE order, and the app says so', async () => {
   const first = await importOrder(connection, orderNode({ number: 51486 }), actor);
