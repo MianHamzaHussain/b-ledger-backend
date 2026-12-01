@@ -17,6 +17,7 @@ import { courierConnectionSchema } from '../schemas/parties.js';
 import { adapterFor, courierDeps } from '../utils/couriers/index.js';
 import { createTcs, clearTcsSessions, splitName, addressLines } from '../utils/couriers/tcs.js';
 import { CourierError } from '../utils/couriers/courierError.js';
+import { parcelFor } from '../utils/couriers/booking.js';
 import { phaseOf, PHASES } from '../utils/couriers/statusWords.js';
 import { readStatus } from '../utils/courierSync.js';
 
@@ -252,6 +253,57 @@ test('a booking carries the shipper from the cost center, the consignee, COD and
   assert.equal(sent.shipmentinfo.fragile, false);
   assert.equal(sent.shipmentinfo.remarks, 'Gift pack');
   assert.equal(sent.shipmentinfo.skus[0].unitprice, 2600);
+});
+
+test('a slip with brands (Round 19) reaches TCS cut to its 50 characters, brand first; the switch off sends the plain text', async () => {
+  const calls = fakeTcs();
+  // An order with two brands, as `buildLineItems` saves it — built into the parcel exactly as a real booking does.
+  const order = {
+    orderNumber: '1042',
+    codAmount: 5200,
+    customerName: 'Sana Khan',
+    contactNumber: '03001234567',
+    deliveryAddress: 'House 5, Gulberg, Lahore',
+    city: 'LAHORE',
+    items: [
+      {
+        productName: 'Embroidered Lawn Suit',
+        variantLabel: 'M',
+        quantity: 2,
+        brandName: 'Qam Style'
+      },
+      {
+        productName: 'Vitamin C Serum',
+        variantLabel: 'Default',
+        quantity: 1,
+        brandName: 'Glow Cosmetics'
+      }
+    ],
+    customWork: []
+  };
+  const branded = parcelFor(order, '001 - LHR', { courier: 'TCS', brands: true });
+  assert.equal(
+    branded.orderDetail,
+    'Qam Style: Embroidered Lawn Suit (M) x2 · Glow Cosmetics: Vitamin C Serum',
+    'the full text PostEx would print (it has room for 300)'
+  );
+
+  await adapter().createOrder(branded);
+  const sent = calls.find(c => c.path === '/ecom/api/booking/create').body;
+  assert.equal(sent.shipmentinfo.contentdesc, 'Qam Style: Embroidered Lawn Suit (M) x2 · Glow Cos');
+  assert.equal(
+    sent.shipmentinfo.contentdesc.length,
+    50,
+    'TCS gets 50 characters, cut where it falls'
+  );
+  assert.equal(sent.shipmentinfo.skus[0].description, sent.shipmentinfo.contentdesc);
+
+  // The business turned "Print the brand on the parcel" off: TCS gets the plain names, as before Round 19.
+  clearTcsSessions();
+  const plainCalls = fakeTcs();
+  await adapter().createOrder(parcelFor(order, '001 - LHR', { courier: 'TCS', brands: false }));
+  const plain = plainCalls.find(c => c.path === '/ecom/api/booking/create').body;
+  assert.equal(plain.shipmentinfo.contentdesc, 'Embroidered Lawn Suit (M) x2, Vitamin C Serum');
 });
 
 test('a booking over TCS’s COD limit, or to a cost center it does not have, is refused before sending', async () => {
