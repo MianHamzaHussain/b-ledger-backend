@@ -1495,6 +1495,13 @@ business**, linked to an article by id (optional), and — from the order step �
   Glow: Serum (One)"; lines with no brand and custom work come last, unlabelled; no brand anywhere, or the switch off, gives exactly
   today's text. PostEx gets 300 characters; TCS's adapter cuts the contents to 50, so a brand-grouped text can be cut short there —
   the reason the switch exists. A booked parcel is never changed when a brand is renamed later (PostEx cannot update one).
+- **Sales by brand** (`brandSales` in `utils/reports.js`, `GET /finance/reports/brand-sales?business=&from=&to=`, `reports:read`, an
+  unassigned business is a **404**): the **same orders and dates as the product report** (delivered orders only, so a returned,
+  cancelled, dispatched or taken-back order never counts), each line under its own brand — a parcel with two brands appears under
+  both — and lines with no brand as one **"No brand"** row, last. The brand is named as it is called now (a rename shows once); the
+  line's saved name only when the brand record is gone. Rupees. **`cost` and `profit` are left out unless the person may see
+  costs** (checked in the controller with `userCan`, because the sales themselves need only `reports:read`, unlike the product
+  report which needs both).
 - `widestScope` now lives in `utils/permissions.js` (the third caller: party lookup, money-account lookup, `canAny`).
 
 ### 10.12 TCS (2026-10-29) — built from the guide, not yet proven live

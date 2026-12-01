@@ -34,6 +34,7 @@ import {
   ownerDrawsByMonth,
   balanceSheet,
   productProfitability,
+  brandSales,
   partyLedgerReport,
   courierReconciliation
 } from '../utils/reports.js';
@@ -533,6 +534,21 @@ export const getProductProfit = asyncHandler(async (req, res, next) => {
   const business = requireBusiness(req, next);
   if (!business) return;
   res.status(200).json({ success: true, data: await productProfitability(business, req.query) });
+});
+
+/**
+ * @desc   Sales per brand (delivered orders). Cost and profit only for someone who may "See costs" — the sales
+ *         themselves are for anyone with reports access. An unassigned business is a 404 (it does not exist for you).
+ * @route  GET /api/v1/finance/reports/brand-sales?business=&from=&to=  (reports:read)
+ */
+export const getBrandSales = asyncHandler(async (req, res, next) => {
+  const { business } = req.query;
+  if (!business) return next(new ErrorResponse('Select a business', 400));
+  if (!inScope(req, business)) return next(new ErrorResponse('Business not found', 404));
+  const rows = await brandSales(business, req.query);
+  const mayCost = userCan(req.user, 'costs', 'read');
+  const data = mayCost ? rows : rows.map(({ cost: _cost, profit: _profit, ...sales }) => sales);
+  res.status(200).json({ success: true, data });
 });
 
 /**
