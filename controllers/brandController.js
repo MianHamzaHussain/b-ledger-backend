@@ -6,6 +6,7 @@ import ErrorResponse from '../utils/errorResponse.js';
 import { userCan } from '../utils/permissions.js';
 import { escapeRegex } from '../utils/escapeRegex.js';
 import { findOrCreateBrand, brandKey } from '../utils/brands.js';
+import { renameBrandOnOpenOrders } from '../utils/orderNames.js';
 
 /**
  * Brands — a business's own list of what it sells under ("Qam Style", "Glow"). They ride on Stock and Orders
@@ -95,6 +96,7 @@ export const createBrand = asyncHandler(async (req, res) => {
 export const updateBrand = asyncHandler(async (req, res, next) => {
   const brand = req.resource;
   const { name, isActive } = req.body;
+  let renamed = false;
 
   if (name !== undefined && name !== brand.name) {
     const nameKey = brandKey(name);
@@ -108,9 +110,12 @@ export const updateBrand = asyncHandler(async (req, res, next) => {
     }
     brand.name = name;
     brand.nameKey = nameKey;
+    renamed = true;
   }
   if (isActive !== undefined) brand.isActive = isActive;
   brand.updatedBy = req.user.id;
   await brand.save();
+  // Orders that have not shipped follow the new name; shipped ones keep what they went out under.
+  if (renamed) await renameBrandOnOpenOrders(brand._id, brand.name);
   res.status(200).json({ success: true, data: brand });
 });

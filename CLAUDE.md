@@ -1480,6 +1480,21 @@ business**, linked to an article by id (optional), and — from the order step �
   "Choose a brand from this business" — also for a bad id). An edit that leaves `brand` out keeps it, `null` clears it, and a brand
   that was hidden after it was chosen stays on that article but cannot be newly chosen. The Stock list populates `brand` and
   filters `?brand=<id>` or `?brand=none` (`middlewares/brandNone.js`).
+- **An order line's brand** (`Order.items[].brand` + `brandName`, built in `buildLineItems`, so create, edit, replacement and swap all
+  follow one rule). A line sent **without** a `brand` takes the article's (only if that brand is still active — a hidden one is not
+  carried onto new lines); an **id** is another of this business's active brands (a 400 otherwise, before any stock is reserved);
+  **`null`** is no brand on that line. On an **edit** a hidden brand the line already carries may stay (`keepBrands`), and a changed
+  brand puts "Brand changed on <article>" (from → to) on the timeline. `brandName` is a **snapshot like `productName`**:
+  `renameBrandOnOpenOrders` (called by `PUT /brands/:id` when the name changes) renames it on orders in `BEFORE_DISPATCH` only —
+  dispatched and later orders keep what they went out under. Custom-work lines carry no brand (v1). The Shopify importer builds
+  orders through the same handler, so a matched article's brand arrives by itself; Shopify's own `vendor` is not mapped.
+- **The Orders list** carries `items.brandName`, searches it (`ORDER_SEARCH_FIELDS`), and filters `?items.brand=<id>`
+  (`{ business, items.brand }` index) — a parcel with two brands appears under both.
+- **The courier slip** (`contents()` in `utils/couriers/booking.js`): with `Business.brandOnSlip` on (the default; the parcel preview
+  uses the same function) the contents are grouped by brand in the order they first appear, "Qam Style: Kurta (M) x2, Lawn Suit ·
+  Glow: Serum (One)"; lines with no brand and custom work come last, unlabelled; no brand anywhere, or the switch off, gives exactly
+  today's text. PostEx gets 300 characters; TCS's adapter cuts the contents to 50, so a brand-grouped text can be cut short there —
+  the reason the switch exists. A booked parcel is never changed when a brand is renamed later (PostEx cannot update one).
 - `widestScope` now lives in `utils/permissions.js` (the third caller: party lookup, money-account lookup, `canAny`).
 
 ### 10.12 TCS (2026-10-29) — built from the guide, not yet proven live

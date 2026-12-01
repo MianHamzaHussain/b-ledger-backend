@@ -1,4 +1,5 @@
 import Order from '../../models/Order.js';
+import Business from '../../models/Business.js';
 import ErrorResponse from '../errorResponse.js';
 import { isMobile, normalizePhone } from '../phone.js';
 import { pakistanDay } from '../pakistanDay.js';
@@ -63,16 +64,39 @@ export const REMARKS_MAX = 250;
  * "Kurta (M) ×2, Lawn Suit" — what PostEx prints as the parcel's contents. `names` are the products'
  * current names (one per line); without them the order's own saved names are used.
  */
-const contents = (order, names = []) =>
-  [
-    ...order.items.map(
-      (i, index) =>
-        `${names[index] ?? i.productName}${i.variantLabel && i.variantLabel !== 'Default' ? ` (${i.variantLabel})` : ''}${i.quantity > 1 ? ` x${i.quantity}` : ''}`
-    ),
-    ...(order.customWork ?? []).map(w => w.description)
+const contents = (order, names = [], { brands = false } = {}) => {
+  const lines = order.items.map((i, index) => ({
+    brand: i.brandName,
+    text: `${names[index] ?? i.productName}${i.variantLabel && i.variantLabel !== 'Default' ? ` (${i.variantLabel})` : ''}${i.quantity > 1 ? ` x${i.quantity}` : ''}`
+  }));
+  const work = (order.customWork ?? []).map(w => ({ text: w.description }));
+  if (!brands || !lines.some(l => l.brand)) {
+    return [...lines, ...work]
+      .map(l => l.text)
+      .join(', ')
+      .slice(0, 300);
+  }
+  // "Qam Style: Kurta (M) x2, Lawn Suit · Glow: Serum" — one group per brand in the order they first appear; lines
+  // with no brand (and custom work) come last, with no label.
+  const groups = new Map();
+  for (const l of [...lines, ...work]) {
+    const key = l.brand ?? '';
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(l.text);
+  }
+  const labelled = [...groups].filter(([key]) => key);
+  const plain = groups.get('') ?? [];
+  return [
+    ...labelled.map(([key, texts]) => `${key}: ${texts.join(', ')}`),
+    ...(plain.length ? [plain.join(', ')] : [])
   ]
-    .join(', ')
+    .join(' · ')
     .slice(0, 300);
+};
+
+/** Whether this business prints the brand in the slip's contents (on unless it turned it off). */
+const brandsOnSlip = async order =>
+  (await Business.findById(order.business).select('brandOnSlip').lean())?.brandOnSlip !== false;
 
 /** Everything wrong with the order for a courier, in plain words, in the order a person would fix it. */
 export const parcelProblems = (order, courier = 'PostEx') => {
@@ -99,7 +123,7 @@ export const parcelProblems = (order, courier = 'PostEx') => {
  * What the courier needs, built from the order — every field it asks for in the guide. `remarks` is what
  * the slip's Remarks box prints (default: what the customer asked for); `names` the products' current names.
  */
-export const parcelFor = (order, pickupAddressCode, { names, remarks, courier } = {}) => {
+export const parcelFor = (order, pickupAddressCode, { names, remarks, courier, brands } = {}) => {
   const [problem] = parcelProblems(order, courier);
   if (problem) throw new ErrorResponse(problem, 400);
   const phone = normalizePhone(order.contactNumber);
@@ -108,7 +132,7 @@ export const parcelFor = (order, pickupAddressCode, { names, remarks, courier } 
   return {
     orderRefNumber: String(order.orderNumber),
     invoicePayment: order.codAmount,
-    orderDetail: contents(order, names),
+    orderDetail: contents(order, names, { brands }),
     customerName: order.customerName,
     customerPhone: phone,
     deliveryAddress: order.deliveryAddress.trim(),
@@ -145,6 +169,7 @@ export const bookParcel = async (order, courierId, { remarks } = {}) => {
   const names = await liveItemNames(order);
   const parcel = parcelFor(order, party.integration.pickupAddressCode, {
     names,
+    brands: await brandsOnSlip(order),
     remarks,
     courier: providerName(provider)
   });
@@ -298,6 +323,7 @@ export const previewParcel = async (order, courierId, { remarks } = {}) => {
   if (!problems.length) {
     parcel = parcelFor(order, party.integration?.pickupAddressCode ?? '', {
       names,
+      brands: await brandsOnSlip(order),
       remarks,
       courier
     });
