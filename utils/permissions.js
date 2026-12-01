@@ -371,3 +371,20 @@ export const userCan = (user, resource, action) =>
       .get(resource)
       ?.actions.has(action)
   );
+
+/**
+ * 'all' / 'own' when the user holds any of these [resource, action] permissions, else null. The
+ * widest scope wins, the same way a role plus a grant override does elsewhere.
+ */
+export const widestScope = (user, needs) => {
+  if (user?.role?.fullAccess) return 'all';
+  const granted = resolvePermissions(user || {});
+  let scope = null;
+  for (const [resource, action] of needs) {
+    const entry = granted.get(resource);
+    if (!entry?.actions.has(action)) continue;
+    if (entry.scope === 'all') return 'all';
+    scope = 'own';
+  }
+  return scope;
+};

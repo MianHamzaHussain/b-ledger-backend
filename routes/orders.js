@@ -41,7 +41,7 @@ import {
 } from '../schemas/orders.js';
 import Order from '../models/Order.js';
 import { hideVoided } from '../middlewares/hideVoided.js';
-import { ORDER_LIST_FIELDS } from '../utils/orderListFields.js';
+import { ORDER_LIST_FIELDS, ORDER_SEARCH_FIELDS } from '../utils/orderListFields.js';
 import {
   getOrders,
   getOrder,
@@ -487,20 +487,7 @@ router
     // ordered (names only), item count, total and payment. Full details (items, courier, remittance)
     // come from the detail-by-id endpoint. Search still matches name/phone/
     // tracking — that is the query filter, independent of the projection.
-    advancedResults(
-      Order,
-      null,
-      [
-        'orderNumber',
-        'customerName',
-        'contactNumber',
-        'trackingId',
-        'reversalTrackingId',
-        'shopifyOrderNumber',
-        'deliveredBy'
-      ],
-      ORDER_LIST_FIELDS
-    ),
+    advancedResults(Order, null, ORDER_SEARCH_FIELDS, ORDER_LIST_FIELDS),
     getOrders
   )
   .post(

@@ -2,7 +2,7 @@ import Account from '../models/Account.js';
 import asyncHandler from '../middlewares/asyncHandler.js';
 import ErrorResponse from '../utils/errorResponse.js';
 import { postEntry, accountBalance } from '../utils/ledger.js';
-import { widestScope } from '../utils/partyLookup.js';
+import { widestScope } from '../utils/permissions.js';
 import { listMoneyAccounts, createMoneyAccount, resolveMoney } from '../utils/moneyAccounts.js';
 import { toPaisa, fromPaisa } from '../utils/money.js';
 import { JOURNAL_SOURCES } from '../utils/constants.js';

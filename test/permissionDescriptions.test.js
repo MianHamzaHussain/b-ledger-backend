@@ -46,7 +46,7 @@ test('the registry sent to the screen carries the descriptions', () => {
   }
 });
 
-/** Every `can('resource', 'action')` / `requirePermission(...)` a route file uses. */
+/** Every `can('resource', 'action')` / `requirePermission(...)` / `canAny([...])` a route file uses. */
 const routeRequirements = () => {
   const found = new Map();
   const dir = new URL('../routes/', import.meta.url);
@@ -56,6 +56,14 @@ const routeRequirements = () => {
       /(?:can|requirePermission)\(\s*'([A-Za-z]+)'\s*,\s*'([a-z]+)'/g
     )) {
       found.set(`${resource}:${action}`, file);
+    }
+    // `canAny([['products', 'read'], ['orders', 'create']])` — a picker allowed by any one of several permissions.
+    for (const [, list] of text.matchAll(/canAny\(\s*\[([\s\S]*?)\]\s*\)/g)) {
+      for (const [, resource, action] of list.matchAll(
+        /\[\s*'([A-Za-z]+)'\s*,\s*'([a-z]+)'\s*\]/g
+      )) {
+        found.set(`${resource}:${action}`, file);
+      }
     }
   }
   return found;

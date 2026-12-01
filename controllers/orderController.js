@@ -3,6 +3,8 @@ import asyncHandler from '../middlewares/asyncHandler.js';
 import ErrorResponse from '../utils/errorResponse.js';
 import Order, { heldPaisaOf } from '../models/Order.js';
 import Product from '../models/Product.js';
+import Brand from '../models/Brand.js';
+import { assertBrandOf } from '../utils/brands.js';
 import Business from '../models/Business.js';
 import Customer from '../models/Customer.js';
 import Party from '../models/Party.js';
@@ -268,9 +270,16 @@ const resolveCustomerParty = async (business, partyId) => {
  * a 400 on any bad line. Shared by create, edit and exchange — the three places
  * that build order lines.
  */
-const buildLineItems = async (business, items) => {
+const buildLineItems = async (business, items, { keepBrands = new Set() } = {}) => {
   if (!items.length) return [];
   const lineItems = [];
+  const brands = new Map();
+  // A brand id → its name, checked against this business once per request.
+  const brandOf = async (brandId, allowHidden) => {
+    const key = `${brandId}:${allowHidden}`;
+    if (!brands.has(key)) brands.set(key, await assertBrandOf(business, brandId, { allowHidden }));
+    return brands.get(key);
+  };
   for (const it of items) {
     const product = await Product.findOne({ _id: it.product, business });
     if (!product) throw new ErrorResponse('A selected product is not in this business', 400);
@@ -285,11 +294,21 @@ const buildLineItems = async (business, items) => {
     const unitPrice = Number(it.unitPrice);
     if (!(unitPrice >= 0)) throw new ErrorResponse('Price must be 0 or more', 400);
 
+    // The line's brand: the person's choice when they made one (an id, or null for none), else the article's own —
+    // but an article's brand that has since been hidden is not carried onto new lines. A line that already carries a
+    // hidden brand may keep it on an edit.
+    let brand = null;
+    if (it.brand) brand = await brandOf(it.brand, keepBrands.has(String(it.brand)));
+    else if (it.brand === undefined && product.brand) {
+      brand = await Brand.findOne({ _id: product.brand, business, isActive: true }).select('name');
+    }
+
     lineItems.push({
       product: product._id,
       variantId: variant._id,
       productName: product.name,
       variantLabel: variant.label || 'Default',
+      ...(brand ? { brand: brand._id, brandName: brand.name } : {}),
       quantity,
       unitPrice,
       unitCost: variant.costPrice
@@ -478,6 +497,19 @@ const EDIT_LOGGED_FIELDS = [
 ];
 
 /** A comparable fingerprint of an order's lines (product, size, quantity, price; custom work). */
+/**
+ * Lines that are still the same article and size but now sold under another brand (or none), in line order — so the
+ * timeline can say "Brand changed on Lawn Suit: Qam Style → Glow". A line added or removed is "Items changed" already.
+ */
+const brandChanges = (before, after) =>
+  before.flatMap((old, index) => {
+    const now = after[index];
+    if (!now || String(now.product) !== old.product || String(now.variantId) !== old.variantId)
+      return [];
+    if ((now.brandName ?? null) === (old.brandName ?? null)) return [];
+    return [{ name: old.name, from: old.brandName, to: now.brandName }];
+  });
+
 const linesKey = (items = [], customWork = []) =>
   JSON.stringify([
     items.map(i => [String(i.product), String(i.variantId), i.quantity, i.unitPrice]),
@@ -523,7 +555,9 @@ export const updateOrder = asyncHandler(async (req, res, next) => {
   }
 
   // Re-validate and re-snapshot the new lines against this business's products.
-  const newItems = await buildLineItems(business, items);
+  const newItems = await buildLineItems(business, items, {
+    keepBrands: new Set(order.items.filter(i => i.brand).map(i => String(i.brand)))
+  });
   // Advances are money already booked — the new total can't drop below them.
   const newTotal =
     newItems.reduce((sum, i) => sum + i.unitPrice * i.quantity, 0) +
@@ -587,6 +621,12 @@ export const updateOrder = asyncHandler(async (req, res, next) => {
   };
   const linesBefore = linesKey(order.items, order.customWork);
   const summaryBefore = itemsSummary(order);
+  const brandsBefore = order.items.map(i => ({
+    product: String(i.product),
+    variantId: String(i.variantId),
+    name: i.productName,
+    brandName: i.brandName
+  }));
 
   order.customer = customer._id;
   if (source) order.source = source;
@@ -602,6 +642,14 @@ export const updateOrder = asyncHandler(async (req, res, next) => {
   order.updatedBy = req.user.id;
 
   logFieldChanges(order, req.user, before, EDIT_LOGGED_FIELDS);
+  for (const change of brandChanges(brandsBefore, newItems)) {
+    logActivity(order, req.user, {
+      kind: 'items',
+      text: `Brand changed on ${change.name}`,
+      from: change.from ?? 'No brand',
+      to: change.to ?? 'No brand'
+    });
+  }
   if (linesKey(newItems, customWork) !== linesBefore) {
     const count = newItems.reduce((s, i) => s + i.quantity, 0) + customWork.length;
     logActivity(order, req.user, {

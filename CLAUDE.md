@@ -156,6 +156,7 @@ const ThingSchema = new mongoose.Schema(
 | `Party`           | A contact with a running account, scoped to a `business` — `supplier`, `reseller`, `employee`, **`courier`**, **`customer`**, or **`lender`** (Loan Payable is sub-ledgered to a lender for a per-loan statement). Balance is derived from the journal lines tagged to it, never stored. A courier party carries an `accountId`; orders reference it and COD is sub-ledgered to it. A `customer` party is a walk-in buyer we've extended credit to: an unpaid counter sale's balance is sub-ledgered to it, so its outstanding amount shows on one statement. An `employee`'s salary owed **and** any advance they hold share one account (Salaries Payable) — negative = we owe them, positive = they hold an advance                                                                                                                                                                                                                                      |
 | `Product`         | Stock, scoped to a `business`. **`category` is one of the business's `categories`**: chosen on create/update, or the business's first when left out; checked by the model (`utils/businessCategories.js`) only when new, missing or changed, so stock and price saves on older articles never trip on it. Its size menu is that category's. **Every price/stock/barcode lives on an embedded `variant`** — a simple product is one variant with no options; a variant product has one per size (free labels). Auto `articleNumber` (4-char) + per-SKU `barcode` (12-digit)                                                                                                                                                                                                                                                                                                                                                                                  |
 | `Order`           | Scoped to a `business`. Sequential `orderNumber` (via `Counter`). Line items snapshot `productName`/`variantLabel`/`unitCost` at order time. **Two independent status axes**: `status` (fulfillment) and `paymentStatus` (unpaid→paid). Money derived: `total` = Σ items, `codAmount` = total − `advanceAmount`. Stock reserved on create, restored on cancel/return. A delivery order picks its `courier` (a courier party) and `trackingId` **at dispatch**; the courier's charge is taken **at the outcome** — `deliveryChargePaisa` on delivery, `returnChargePaisa` on a return or exchange pickup (§10.1). `paidPaisa` records part-payments of a credit counter sale; `courierSettlement` links an order whose COD a courier invoice paid (§10.2). A **walk-in** (`source: 'walk-in'`) is a counter sale: born `delivered`, no courier, no COD taxes — `advanceAmount` is cash taken now and any balance is credit sub-ledgered to a `customerParty` |
+| `Brand`           | A brand a business sells under ("Qam Style"), **per business**, never shared. Optional on an article and on an order line (§10.15). `nameKey` makes one brand of every spelling; hidden (`isActive: false`), never deleted                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `Customer`        | Per-business, unique by `phone`. **Upserted from every order**, never created via a form — dedupes repeat buyers into a contact list                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `Expense`         | Per-business spend. Auto-created on a return (the courier's return charge), or added manually. The expense side of P&L                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `Counter`         | Atomic named sequences (`getNextSequence`). Powers the order number — never "count + 1" (races)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
@@ -1455,6 +1456,56 @@ previousStatus }`, the number, `clientRef` and `shopifyOrderIds` untouched — s
   after `can()`), `orderSummary` and `customerStats` and the customer history ignore it. A new status leaves `$in` lists by itself;
   any code that counts by `$ne` / `$nin` / a group by status must be checked when it is added.
 - Not built: a notification (the order's timeline and the journal carry it), and an "undo the void".
+
+### 10.15 Brands (Round 19, `models/Brand.js`, `utils/brands.js`, `routes/brands.js`)
+
+One business may sell several brands, and one parcel may hold articles from two of them. A brand is **master data per
+business**, linked to an article by id (optional), and — from the order step — snapshotted by name on the order line.
+
+- **One brand per name.** `brandKey(name)` = `plainName` (case, spacing, look-alike dashes) **plus** a hyphen or underscore read as
+  a space, so "Qam Style", " qam style ", "QAM-STYLE" and "qam_style" are one brand; a unique index on `{ business, nameKey }`
+  enforces it. It is **not** the key the Shopify importer uses for products (`plainName` alone — there a hyphen can matter).
+  Another business may have the same name. Limit 200 per business (`MAX_BRANDS`), name 1–60 characters.
+- **Create or get** (`findOrCreateBrand`): the same name returns the existing brand (200; a hidden one is shown again), a new
+  one is made (201). Two people adding "Glow" at once: the unique index lets one create it, the other is handed that one — nobody
+  sees an error.
+- **Never deleted.** `PUT /brands/:id { name?, isActive? }` renames or hides; hiding removes it from pickers only, old orders keep
+  showing it. A rename into another brand's name is a 400.
+- **Permissions are the task's, not a new resource** (§6.4b; `canAny` in `middlewares/permissions.js`, any one `[resource, action]`
+  is enough, the widest scope wins, fail closed). `GET /brands/lookup` (names only, five at a time): `products:read`,
+  `orders:create`, `orders:update`. `POST /brands`: `products:create|update`, `orders:create|update`. `PUT /brands/:id`,
+  `includeHidden=true`: `products:update`. `GET /brands` (the Brands page, with `articles` counts): `products:read`. A business
+  outside the person's scope is a **404**. `test/permissionDescriptions.test.js` scans `canAny([...])` too.
+- **An article's brand** (`Product.brand`): optional; must be an active brand of the article's own business (`assertBrandOf`, 400
+  "Choose a brand from this business" — also for a bad id). An edit that leaves `brand` out keeps it, `null` clears it, and a brand
+  that was hidden after it was chosen stays on that article but cannot be newly chosen. The Stock list populates `brand` and
+  filters `?brand=<id>` or `?brand=none` (`middlewares/brandNone.js`, which replaces `req.query` with `defineProperty` — Express 5 re-reads it
+  from the URL on every access, so a `delete` on it does nothing; it only worked because `express-xss-sanitizer` happens to pin it first).
+- **An order line's brand** (`Order.items[].brand` + `brandName`, built in `buildLineItems`, so create, edit, replacement and swap all
+  follow one rule). A line sent **without** a `brand` takes the article's (only if that brand is still active — a hidden one is not
+  carried onto new lines); an **id** is another of this business's active brands (a 400 otherwise, before any stock is reserved);
+  **`null`** is no brand on that line. On an **edit** a hidden brand the line already carries may stay (`keepBrands`), and a changed
+  brand puts "Brand changed on <article>" (from → to) on the timeline. `brandName` is a **snapshot like `productName`**:
+  `renameBrandOnOpenOrders` (called by `PUT /brands/:id` when the name changes) renames it on orders in `BEFORE_DISPATCH` only —
+  dispatched and later orders keep what they went out under. Custom-work lines carry no brand (v1). The Shopify importer builds
+  orders through the same handler, so a matched article's brand arrives by itself; Shopify's own `vendor` is not mapped. A second
+  Shopify order **merged** into an open one re-sends the existing lines **with their brand** (`brand: i.brand ?? null`), or the edit would put
+  the article's brand back on a line a person had changed (tested).
+- **The Orders list** carries `items.brandName`, searches it (`ORDER_SEARCH_FIELDS`), and filters `?items.brand=<id>`
+  (`{ business, items.brand }` index) — a parcel with two brands appears under both.
+- **The courier slip** (`contents()` in `utils/couriers/booking.js`): with `Business.brandOnSlip` on (the default; the parcel preview
+  uses the same function) the contents are grouped by brand in the order they first appear, "Qam Style: Kurta (M) x2, Lawn Suit ·
+  Glow: Serum (One)"; lines with no brand and custom work come last, unlabelled; no brand anywhere, or the switch off, gives exactly
+  today's text. PostEx gets 300 characters; TCS's adapter cuts the contents to 50, so a brand-grouped text can be cut short there —
+  the reason the switch exists. A booked parcel is never changed when a brand is renamed later (PostEx cannot update one).
+- **Sales by brand** (`brandSales` in `utils/reports.js`, `GET /finance/reports/brand-sales?business=&from=&to=`, `reports:read`, an
+  unassigned business is a **404**): the **same orders and dates as the product report** (delivered orders only, so a returned,
+  cancelled, dispatched or taken-back order never counts), each line under its own brand — a parcel with two brands appears under
+  both — and lines with no brand as one **"No brand"** row, last. The brand is named as it is called now (a rename shows once); the
+  line's saved name only when the brand record is gone. Rupees. **`cost` and `profit` are left out unless the person may see
+  costs** (checked in the controller with `userCan`, because the sales themselves need only `reports:read`, unlike the product
+  report which needs both).
+- `widestScope` now lives in `utils/permissions.js` (the third caller: party lookup, money-account lookup, `canAny`).
 
 ### 10.12 TCS (2026-10-29) — built from the guide, not yet proven live
 

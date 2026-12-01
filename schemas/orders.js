@@ -18,7 +18,9 @@ const orderItem = z.object({
   product: id,
   variantId: id,
   quantity: z.coerce.number().int().min(1, 'Quantity must be at least 1'),
-  unitPrice: money
+  unitPrice: money,
+  /** Left out = the article's brand; an id = another of this business's brands; null = no brand on this line. */
+  brand: z.string().min(1).nullable().optional()
 });
 
 const customWork = z.object({

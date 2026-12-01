@@ -2,6 +2,7 @@ import express from 'express';
 import { protect } from '../middlewares/auth.js';
 import { can, loadScoped, restrictBusinessToScope, hideCosts } from '../middlewares/permissions.js';
 import advancedResults from '../middlewares/advancedResults.js';
+import { brandNone } from '../middlewares/brandNone.js';
 import Product from '../models/Product.js';
 import {
   getProducts,
@@ -67,14 +68,15 @@ router
   .route('/')
   .get(
     can('products', 'read'),
+    brandNone,
     // Lean list: only the card's fields — article, name, status, and the
     // denormalised variantCount + totalStock. The variants array (labels, costs,
     // stock, barcodes) is fetched by the detail-by-id endpoint on click.
     advancedResults(
       Product,
-      null,
+      { path: 'brand', select: 'name' },
       ['name', 'articleNumber'],
-      'articleNumber name status variantCount totalStock customized'
+      'articleNumber name status variantCount totalStock customized brand'
     ),
     getProducts
   )

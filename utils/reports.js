@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import JournalEntry from '../models/JournalEntry.js';
 import Order from '../models/Order.js';
 import Product from '../models/Product.js';
+import Brand from '../models/Brand.js';
 import { accountByCode, CODES } from './chartOfAccounts.js';
 import { JOURNAL_SOURCES, ORDER_STATUS } from './constants.js';
 import { parseBusinessDate, pakistanDay } from './pakistanDay.js';
@@ -377,6 +378,50 @@ export const productProfitability = async (business, { from, to } = {}) => {
     },
     { $sort: { profit: -1 } }
   ]);
+};
+
+/**
+ * Sales per brand, from **delivered** orders — the same definition as the product report above (same orders, same
+ * dates). A parcel holding two brands counts each line under its own brand. Lines with no brand are one row, "No brand",
+ * last. Amounts are rupees. The brand is named as it is called NOW (a rename shows once, not once per old name); the
+ * line's own saved name only when the brand record is gone.
+ */
+export const brandSales = async (business, { from, to } = {}) => {
+  const match = { business: toId(business), status: ORDER_STATUS.DELIVERED };
+  const range = dateRange(from, to);
+  if (range) match.createdAt = range;
+
+  const rows = await Order.aggregate([
+    { $match: match },
+    { $unwind: '$items' },
+    {
+      $group: {
+        _id: { $ifNull: ['$items.brand', null] },
+        savedName: { $first: '$items.brandName' },
+        quantity: { $sum: '$items.quantity' },
+        revenue: { $sum: { $multiply: ['$items.unitPrice', '$items.quantity'] } },
+        cost: { $sum: { $multiply: ['$items.unitCost', '$items.quantity'] } }
+      }
+    }
+  ]);
+
+  const live = new Map(
+    (
+      await Brand.find({ _id: { $in: rows.map(r => r._id).filter(Boolean) } })
+        .select('name')
+        .lean()
+    ).map(b => [String(b._id), b.name])
+  );
+  const data = rows.map(r => ({
+    brand: r._id,
+    name: r._id ? (live.get(String(r._id)) ?? r.savedName ?? 'Brand') : 'No brand',
+    quantity: r.quantity,
+    revenue: r.revenue,
+    cost: r.cost,
+    profit: r.revenue - r.cost
+  }));
+  // Biggest first, "No brand" always last.
+  return data.sort((a, b) => (a.brand === null) - (b.brand === null) || b.revenue - a.revenue);
 };
 
 /** Every party's net — receivables (they owe us) and payables (we owe them). */

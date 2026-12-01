@@ -62,6 +62,7 @@ import {
   getOwnerDraws,
   getBalanceSheet,
   getProductProfit,
+  getBrandSales,
   getPartyReport,
   getCourierRecon,
   getCourierPerformance,
@@ -880,6 +881,33 @@ router.get(
   requirePermission('costs', 'read'),
   getProductProfit
 );
+
+/**
+ * @swagger
+ * /finance/reports/brand-sales:
+ *   get:
+ *     summary: Sales per brand from delivered orders (rupees)
+ *     description: >
+ *       Same orders and dates as product-profit. A parcel with two brands counts each line under its own brand; lines
+ *       with no brand are one "No brand" row, last. `cost` and `profit` are left out unless the person may see costs.
+ *     tags: [Finance]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: query, name: business, required: true, schema: { type: string } }
+ *       - { in: query, name: from, schema: { type: string, format: date } }
+ *       - { in: query, name: to, schema: { type: string, format: date } }
+ *     responses:
+ *       200:
+ *         description: One row per brand, biggest sales first
+ *         content:
+ *           application/json:
+ *             example:
+ *               success: true
+ *               data:
+ *                 - { brand: "66a1f2c3b4d5e6f708091011", name: Qam Style, quantity: 6, revenue: 18000 }
+ *       404: { description: Business not found, or outside your businesses }
+ */
+router.get('/reports/brand-sales', can('reports', 'read'), getBrandSales);
 
 /**
  * @swagger

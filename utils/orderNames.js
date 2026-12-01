@@ -33,6 +33,17 @@ export const nameUpdates = (order, names) =>
   );
 
 /**
+ * A brand was renamed: every order that has not shipped follows it, exactly as for a product's name. Dispatched and
+ * later orders keep the brand name they went out with.
+ */
+export const renameBrandOnOpenOrders = (brandId, name) =>
+  Order.updateMany(
+    { 'items.brand': brandId, status: { $in: BEFORE_DISPATCH } },
+    { $set: { 'items.$[line].brandName': name } },
+    { arrayFilters: [{ 'line.brand': brandId }], timestamps: false }
+  );
+
+/**
  * A product was renamed: every order that has not shipped follows it. Dispatched and later orders are
  * left exactly as they sold.
  */

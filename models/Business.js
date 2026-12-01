@@ -68,6 +68,11 @@ const BusinessSchema = new mongoose.Schema(
     logo: { type: String, maxlength: [LOGO_MAX_CHARS, 'The logo is too large'] },
     /** The accent colour while this business is active, as #rrggbb. */
     brandColor: { type: String, match: [/^#[0-9a-fA-F]{6}$/, 'Use a colour like #1a73e8'] },
+    /**
+     * Print the brand in the parcel's contents on the courier slip ("Qam Style: Kurta (M) x2"). On unless turned off —
+     * TCS has room for only about 50 characters, so a business may prefer the plain text.
+     */
+    brandOnSlip: { type: Boolean, default: true },
     /** What a new article starts with for "keep selling when out of stock". */
     defaultAllowOversell: { type: Boolean, default: false },
     /**

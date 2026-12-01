@@ -149,6 +149,12 @@ const OrderItemSchema = new mongoose.Schema(
     variantId: { type: mongoose.Schema.ObjectId, required: true },
     productName: { type: String, required: true },
     variantLabel: { type: String, default: 'Default' },
+    /**
+     * The brand this line was sold under (optional) and its NAME as it was when the line was taken — a snapshot like
+     * `productName`: a brand renamed later changes orders not yet dispatched, never ones already sent.
+     */
+    brand: { type: mongoose.Schema.ObjectId, ref: 'Brand' },
+    brandName: { type: String },
     quantity: {
       type: Number,
       required: true,
@@ -648,6 +654,8 @@ const OrderSchema = new mongoose.Schema(
 );
 
 OrderSchema.index({ business: 1, status: 1 });
+// The Orders list filtered to one brand.
+OrderSchema.index({ business: 1, 'items.brand': 1 });
 // The courier's wallet reads one courier's parcels by outcome (owed, returned, charged).
 OrderSchema.index({ business: 1, courier: 1, status: 1 });
 OrderSchema.index({ business: 1, createdAt: -1 });

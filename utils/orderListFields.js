@@ -25,6 +25,7 @@ export const ORDER_LIST_FIELDS = [
   'total',
   'itemCount',
   'items.productName',
+  'items.brandName',
   'items.variantLabel',
   'items.quantity',
   'customWork.description',
@@ -55,3 +56,15 @@ export const ORDER_LIST_FIELDS = [
   'courierBooking.fee',
   'courierBooking.tax'
 ].join(' ');
+
+/** What the Orders list search matches — kept here so a test can use the very same list. */
+export const ORDER_SEARCH_FIELDS = [
+  'orderNumber',
+  'customerName',
+  'contactNumber',
+  'trackingId',
+  'reversalTrackingId',
+  'shopifyOrderNumber',
+  'deliveredBy',
+  'items.brandName'
+];
