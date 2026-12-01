@@ -1,4 +1,4 @@
-import { resolvePermissions } from './permissions.js';
+import { widestScope } from './permissions.js';
 import { PARTY_TYPES } from './constants.js';
 
 /**
@@ -42,20 +42,3 @@ export const LOOKUP_TASKS = {
  */
 export const lookupScope = (user, type) =>
   widestScope(user, [['parties', 'read'], ...(LOOKUP_TASKS[type] ?? [])]);
-
-/**
- * 'all' / 'own' when the user holds any of these [resource, action] permissions, else null. The
- * widest scope wins, the same way a role plus a grant override does elsewhere.
- */
-export const widestScope = (user, needs) => {
-  if (user?.role?.fullAccess) return 'all';
-  const granted = resolvePermissions(user || {});
-  let scope = null;
-  for (const [resource, action] of needs) {
-    const entry = granted.get(resource);
-    if (!entry?.actions.has(action)) continue;
-    if (entry.scope === 'all') return 'all';
-    scope = 'own';
-  }
-  return scope;
-};

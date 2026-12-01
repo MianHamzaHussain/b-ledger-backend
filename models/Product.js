@@ -78,6 +78,11 @@ const ProductSchema = new mongoose.Schema(
       ref: 'Category',
       required: [true, 'Please select a category']
     },
+    /**
+     * The brand this article is sold under — optional, and one of THIS business's (`utils/brands.js assertBrandOf`,
+     * checked by the controllers). A new order line takes it, and the person taking the order may change it there.
+     */
+    brand: { type: mongoose.Schema.ObjectId, ref: 'Brand' },
     name: {
       type: String,
       required: [true, 'Please add a product name'],

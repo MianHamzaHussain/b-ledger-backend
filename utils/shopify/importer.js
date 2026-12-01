@@ -11,6 +11,7 @@ import { normalizePhone } from '../phone.js';
 import { pakistanDay } from '../pakistanDay.js';
 import { NOTIFICATION_TYPES, ORDER_STATUS, SALES_CHANNELS } from '../constants.js';
 import { mapOrder, problemsWith, sameText } from './mapper.js';
+import { plainName } from '../plainName.js';
 
 /**
  * Turn one Shopify order into B Ledger's. Everything an order normally does — holding stock, matching the customer,
@@ -21,18 +22,6 @@ import { mapOrder, problemsWith, sameText } from './mapper.js';
 
 /** Orders that have not had their confirmation call yet — the only ones another order may be merged into. */
 const MERGEABLE = [ORDER_STATUS.CREATED, ORDER_STATUS.PENDING];
-
-/**
- * Names compared the way a person reads them: case, spacing and the many look-alike dashes ("Noor-e-Ain" typed with
- * an en dash is still Noor-e-Ain) do not make two names different.
- */
-const plain = text =>
-  String(text ?? '')
-    .normalize('NFKC')
-    .toLowerCase()
-    .replace(/[‐-―−]/g, '-')
-    .replace(/\s+/g, ' ')
-    .trim();
 
 /**
  * The one stock item for this Shopify line — or nothing, never a guess. A barcode in the SKU field is exact (barcodes
@@ -48,9 +37,9 @@ const matchByName = async (business, line) => {
   }
   if (!line.title) return { why: 'an item has no name in Shopify' };
 
-  const wantedName = plain(line.title);
+  const wantedName = plainName(line.title);
   const products = (await Product.find({ business }).select('name variants')).filter(
-    p => plain(p.name) === wantedName
+    p => plainName(p.name) === wantedName
   );
   if (products.length === 0) return { why: `no stock item is named "${line.title}"` };
   if (products.length > 1) {
@@ -60,12 +49,12 @@ const matchByName = async (business, line) => {
   }
 
   const [product] = products;
-  const wanted = plain(line.variantTitle);
+  const wanted = plainName(line.variantTitle);
   const isDefault = !wanted || wanted === 'default title';
   if (isDefault && product.variants.length === 1) {
     return { match: { product: product._id, variantId: product.variants[0]._id } };
   }
-  const sized = product.variants.filter(v => plain(v.label) === wanted);
+  const sized = product.variants.filter(v => plainName(v.label) === wanted);
   if (sized.length === 1) return { match: { product: product._id, variantId: sized[0]._id } };
   return {
     why: sized.length

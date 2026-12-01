@@ -1,6 +1,6 @@
 import ErrorResponse from '../utils/errorResponse.js';
 import asyncHandler from './asyncHandler.js';
-import { RESOURCES, resolvePermissions, userCan } from '../utils/permissions.js';
+import { RESOURCES, resolvePermissions, userCan, widestScope } from '../utils/permissions.js';
 
 /**
  * The single authorization choke point. Every protected route declares what it
@@ -49,6 +49,33 @@ export const can = (resource, action) => (req, res, next) => {
       ? RESOURCES[resource].ownFilter(req.user)
       : {};
 
+  next();
+};
+
+/**
+ * A picker or a small shared action (choosing a brand) is allowed by the permission for the TASK that needs it, not by
+ * one resource: an order taker must find a brand without being given Stock. `needs` is a list of `[resource, action]`
+ * pairs — any one is enough, and the WIDEST scope among those held wins (so `own` becomes `all` if any grant is `all`).
+ * Like `can()` it sets `req.permissionScope` and `req.accessFilter` (business-scoped, since every resource used here
+ * is), and it fails closed: no matching grant is a 403. Backend CLAUDE.md §6.4b.
+ */
+export const canAny = needs => (req, res, next) => {
+  for (const [resource] of needs) {
+    if (!RESOURCES[resource]) {
+      return next(
+        new ErrorResponse(`Resource "${resource}" is not in the permission registry`, 500)
+      );
+    }
+  }
+  if (!req.user) return next(new ErrorResponse('Not authorized to access this route', 401));
+
+  const scope = widestScope(req.user, needs);
+  if (!scope) {
+    return next(new ErrorResponse('You do not have permission to do this', 403));
+  }
+  req.permissionScope = scope;
+  req.accessFilter =
+    scope === 'own' ? { business: { $in: req.user.assignedBusinesses || [] } } : {};
   next();
 };
 

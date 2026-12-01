@@ -3,6 +3,7 @@ import Business from '../models/Business.js';
 import { renameOnOpenOrders } from '../utils/orderNames.js';
 import asyncHandler from '../middlewares/asyncHandler.js';
 import { createCrudHandlers } from '../utils/crudController.js';
+import { assertBrandOf } from '../utils/brands.js';
 
 /**
  * Products — CRUD, with a custom update.
@@ -24,7 +25,10 @@ import { createCrudHandlers } from '../utils/crudController.js';
  */
 const handlers = createCrudHandlers({
   model: Product,
-  populate: [{ path: 'category', select: 'name status' }]
+  populate: [
+    { path: 'category', select: 'name status' },
+    { path: 'brand', select: 'name isActive' }
+  ]
 });
 
 export const { getAll: getProducts, getOne: getProduct, remove: deleteProduct } = handlers;
@@ -35,6 +39,9 @@ export const { getAll: getProducts, getOne: getProduct, remove: deleteProduct } 
  * @route  POST /api/v1/products  (products:create)
  */
 export const createProduct = asyncHandler(async (req, res, next) => {
+  // A brand must be one of this business's; `null` (or left out) means no brand.
+  if (req.body.brand) await assertBrandOf(req.body.business, req.body.brand);
+  else delete req.body.brand;
   if (req.body.allowOversell === undefined && req.body.business) {
     const business = await Business.findById(req.body.business, 'defaultAllowOversell').lean();
     req.body.allowOversell = Boolean(business?.defaultAllowOversell);
@@ -52,7 +59,7 @@ export const createProduct = asyncHandler(async (req, res, next) => {
  */
 export const updateProduct = asyncHandler(async (req, res) => {
   const product = req.resource;
-  const { name, lowStockThreshold, status, variants, allowOversell, category } = req.body;
+  const { name, lowStockThreshold, status, variants, allowOversell, category, brand } = req.body;
 
   const renamed = name != null && name !== product.name;
   if (name != null) product.name = name;
@@ -60,6 +67,14 @@ export const updateProduct = asyncHandler(async (req, res) => {
   if (status != null) product.status = status;
   if (category != null) product.category = category; // the model checks it is the business's
   if (typeof allowOversell === 'boolean') product.allowOversell = allowOversell;
+  // Left out = unchanged; `null` clears it; an id must be one of this business's brands.
+  if (brand === null) product.brand = undefined;
+  else if (brand !== undefined) {
+    await assertBrandOf(product.business, brand, {
+      allowHidden: String(product.brand) === String(brand)
+    });
+    product.brand = brand;
+  }
 
   if (Array.isArray(variants)) {
     const byId = new Map(product.variants.map(v => [String(v._id), v]));
@@ -92,5 +107,11 @@ export const updateProduct = asyncHandler(async (req, res) => {
   await product.save();
   // Orders that have not shipped follow the new name; shipped ones keep what they sold under.
   if (renamed) await renameOnOpenOrders(product._id, product.name);
-  res.status(200).json({ success: true, data: await product.populate('category', 'name status') });
+  res.status(200).json({
+    success: true,
+    data: await product.populate([
+      { path: 'category', select: 'name status' },
+      { path: 'brand', select: 'name isActive' }
+    ])
+  });
 });
