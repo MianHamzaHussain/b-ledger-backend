@@ -21,7 +21,14 @@ export const customerStats = async (business, customerIds) => {
   if (!customerIds.length) return stats;
 
   const rows = await Order.aggregate([
-    { $match: { business: oid(business), customer: { $in: customerIds.map(oid) } } },
+    // A voided order never happened: it is in nobody's history or counts.
+    {
+      $match: {
+        business: oid(business),
+        customer: { $in: customerIds.map(oid) },
+        status: { $ne: ORDER_STATUS.VOIDED }
+      }
+    },
     { $sort: { createdAt: -1 } },
     {
       $group: {

@@ -41,6 +41,13 @@ const NOT_SOLD = new Set([
   ORDER_STATUS.REFUNDED
 ]);
 
+/** A voided order's entries were all reversed: touching its money again would reverse them twice. */
+const assertNotVoided = order => {
+  if (order.status === ORDER_STATUS.VOIDED) {
+    throw new ErrorResponse('This order was taken back — it has no money to change', 400);
+  }
+};
+
 const formatRupees = rupees => `Rs ${Number(rupees).toLocaleString('en-PK')}`;
 
 /**
@@ -99,6 +106,7 @@ export const recordRefund = async (
   order,
   { amount, money, date, note, userId, user, early, reason, dropExchange = false }
 ) => {
+  assertNotVoided(order);
   // The parcel is still out: it may yet come back, and the customer is refunded
   // once it's delivered (or returned) — never while the courier has it.
   if (order.status === ORDER_STATUS.DISPATCHED) {
@@ -181,6 +189,7 @@ export const recordRefund = async (
  * the sale uses (the COD was printed without it) can't disappear.
  */
 export const removeCustomerMoney = async (order, rowId, userId) => {
+  assertNotVoided(order);
   const row = order.customerMoney.id(rowId);
   if (!row) throw new ErrorResponse('That payment is not on this order', 404);
   if (row.kind.startsWith('transfer') || row.kind === 'kept' || row.kind === 'shipping') {

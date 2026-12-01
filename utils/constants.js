@@ -60,7 +60,10 @@ export const ORDER_STATUS = {
   // Set only by the refund-return endpoint — delivered, then sent back by the
   // customer for their money. The goods are back in stock; what they paid is
   // owed back, less what was kept (delivery charge and tax, normally).
-  REFUNDED: 'refunded'
+  REFUNDED: 'refunded',
+  // Set only by the void endpoint (utils/voidOrder.js) — an order recorded by mistake, taken back as if it never happened:
+  // every entry it made is reversed, its stock is put right and the record stays (never deleted), greyed, with its reason.
+  VOIDED: 'voided'
 };
 
 /** Allowed fulfillment transitions. Terminal states have no exits. */
@@ -77,7 +80,9 @@ export const ORDER_TRANSITIONS = {
   // A cancelled order can be reopened — as a new order to call again
   cancelled: ['created'],
   returned: [],
-  refunded: []
+  refunded: [],
+  // Reached only through POST /orders/:id/void, never by a status change.
+  voided: []
 };
 
 /** Statuses whose stock is held out of inventory (decremented). */

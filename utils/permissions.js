@@ -110,7 +110,8 @@ export const RESOURCES = {
       read: 'see orders and their status',
       create: 'take new orders',
       update:
-        'change orders, send them with a courier, mark them delivered or returned, and record advances and refunds'
+        'change orders, send them with a courier, mark them delivered or returned, and record advances and refunds',
+      delete: 'take back an order that was recorded by mistake, as if it never happened'
     },
     scopable: true,
     ownFilter: user => ({ business: { $in: user.assignedBusinesses || [] } })

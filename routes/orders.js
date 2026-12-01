@@ -32,6 +32,7 @@ import {
   orderRefreshAllSchema,
   orderAirwayBillsSchema,
   orderPartialReturnSchema,
+  orderVoidSchema,
   orderMoneySchema,
   orderRefundSchema,
   orderCreditSchema,
@@ -39,6 +40,7 @@ import {
   customCostSchema
 } from '../schemas/orders.js';
 import Order from '../models/Order.js';
+import { hideVoided } from '../middlewares/hideVoided.js';
 import { ORDER_LIST_FIELDS } from '../utils/orderListFields.js';
 import {
   getOrders,
@@ -64,6 +66,8 @@ import {
   addOrderAdvance,
   addOrderRefund,
   deleteOrderMoney,
+  getVoidPreview,
+  voidOrderById,
   getPriceHint,
   getOrderSummary,
   getCourierReady,
@@ -478,6 +482,7 @@ router
   .route('/')
   .get(
     can('orders', 'read'),
+    hideVoided,
     // Lean list: the cards show who it's for, #, today's serial, tracking, status, what was
     // ordered (names only), item count, total and payment. Full details (items, courier, remittance)
     // come from the detail-by-id endpoint. Search still matches name/phone/
@@ -1003,6 +1008,54 @@ router.delete(
   can('orders', 'update'),
   loadScoped(Order),
   deleteOrderMoney
+);
+
+/**
+ * @swagger
+ * /orders/{id}/void-preview:
+ *   get:
+ *     summary: What taking this order back (as recorded by mistake) would do
+ *     description: >
+ *       Lists the entries that would be reversed, the stock that would move and the effect on cash and bank,
+ *       or the reason it cannot be done. Posts nothing.
+ *     tags: [Orders]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters: [{ in: path, name: id, required: true, schema: { type: string } }]
+ *     responses:
+ *       200: { description: The plan, with `refusal` set when the order cannot be taken back }
+ *       404: { description: Not found, or outside your businesses }
+ * /orders/{id}/void:
+ *   post:
+ *     summary: Take an order back — it was recorded by mistake and never happened
+ *     description: >
+ *       Reverses every entry the order made (dated today), puts its stock right and marks it Voided, keeping the
+ *       record, its number and the reason. Never a delete. Refused, in words, while a courier parcel is out, an
+ *       exchange or courier invoice or receipt involves it, or today is in a locked period.
+ *     tags: [Orders]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters: [{ in: path, name: id, required: true, schema: { type: string } }]
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [reason]
+ *             properties:
+ *               reason: { type: string, minLength: 3, maxLength: 200 }
+ *     responses:
+ *       200: { description: The voided order }
+ *       400: { description: Refused — the message says what to undo first }
+ *       403: { description: Needs the "take back an order" permission }
+ *       404: { description: Not found, or outside your businesses }
+ */
+router.get('/:id/void-preview', can('orders', 'delete'), loadScoped(Order), getVoidPreview);
+router.post(
+  '/:id/void',
+  can('orders', 'delete'),
+  loadScoped(Order),
+  validate(orderVoidSchema),
+  voidOrderById
 );
 
 /**
