@@ -1441,7 +1441,7 @@ order marked **Paid** instead of returned, then **Refund**) had no way out and l
   added twice. Invariant: afterwards every account balance and the shelf are what they were before the order was taken
   (`test/voidOrder.test.js` asserts it account by account).
 - **The record stays**: status `voided` (terminal, reached only through the endpoint), `Order.voided { by, at, reason,
-  previousStatus }`, the number, `clientRef` and `shopifyOrderIds` untouched — so the Shopify sync never re-imports it and no number
+previousStatus }`, the number, `clientRef` and `shopifyOrderIds` untouched — so the Shopify sync never re-imports it and no number
   is reused. `deriveCustomerMoney` sets `refundDuePaisa` to 0. Refund, advance, remove-money and un/mark-paid refuse a voided order
   (a second reversal would double-count).
 - **Refused, in words, naming what to undo first** (`refusalFor`; nothing is posted): already voided; part of an exchange or swap
