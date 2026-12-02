@@ -4,7 +4,7 @@ import JournalEntry from '../models/JournalEntry.js';
 import Account from '../models/Account.js';
 import ErrorResponse from './errorResponse.js';
 import { latestLock, reverseEntry } from './ledger.js';
-import { releaseStock } from './stock.js';
+import { releaseStock, unholdStock } from './stock.js';
 import { pendingExchangeRows } from './exchange.js';
 import { logActivity } from './orderActivity.js';
 import { pakistanDay } from './pakistanDay.js';
@@ -176,18 +176,25 @@ export const planVoid = async order => {
   };
 };
 
-const takeStock = async lines => {
+/** The reverse of putting pieces back — `hold` when they were a HELD order's pieces, so the hold comes back too. */
+const takeStock = async (lines, { hold = false } = {}) => {
   for (const line of lines) {
     await Product.updateOne(
       { _id: line.product, 'variants._id': line.variantId },
-      { $inc: { 'variants.$.stock': -line.quantity, totalStock: -line.quantity } }
+      {
+        $inc: {
+          'variants.$.stock': -line.quantity,
+          totalStock: -line.quantity,
+          ...(hold ? { 'variants.$.reserved': line.quantity, totalReserved: line.quantity } : {})
+        }
+      }
     );
   }
 };
 
 /** Put things back as they were after a step failed: the mirror entries we made go (nothing else has seen them). */
-const unwind = async ({ created, putBack }) => {
-  if (putBack.length) await takeStock(putBack);
+const unwind = async ({ created, putBack, hold }) => {
+  if (putBack.length) await takeStock(putBack, { hold });
   if (created.length) await JournalEntry.deleteMany({ _id: { $in: created } });
 };
 
@@ -219,6 +226,9 @@ export const voidOrder = async (order, { reason, userId }) => {
     Order.updateOne({ _id: order._id }, { $unset: { voidingAt: 1 } }, { timestamps: false });
   const created = [];
   let putBack = [];
+  // An open order that HOLDS its pieces only ends the hold; one that already left the shelf (dispatched, delivered) or was
+  // taken before the hold rule puts them back plainly.
+  const hold = Boolean(order.stockReserved);
   try {
     // Re-read inside the claim: another request may have finished between the first check and the claim.
     const entries = await entriesToReverse(order);
@@ -233,12 +243,14 @@ export const voidOrder = async (order, { reason, userId }) => {
     }
 
     await voidDeps.beforeStock();
-    await releaseStock(stock);
+    if (hold) await unholdStock(stock);
+    else await releaseStock(stock);
     putBack = stock;
 
     const previousStatus = order.status;
     order.voided = { by: userId, at: now, reason, previousStatus };
     order.status = ORDER_STATUS.VOIDED;
+    order.stockReserved = false;
     order.updatedBy = userId;
     order.$locals.statusNote = reason;
     logActivity(
@@ -248,7 +260,7 @@ export const voidOrder = async (order, { reason, userId }) => {
     );
     await order.save();
   } catch (err) {
-    await unwind({ created, putBack });
+    await unwind({ created, putBack, hold });
     await release();
     throw err;
   }

@@ -9,7 +9,15 @@ import Business from '../models/Business.js';
 import Customer from '../models/Customer.js';
 import Party from '../models/Party.js';
 import JournalEntry from '../models/JournalEntry.js';
-import { reserveStock, releaseStock } from '../utils/stock.js';
+import { reserveStock, releaseStock, holdStock, unholdStock } from '../utils/stock.js';
+import {
+  holdForOrder,
+  giveBackOrderStock,
+  shipOrderStock,
+  undoShipOrderStock,
+  swapOrderStock,
+  stockLines
+} from '../utils/orderStock.js';
 import { createCrudHandlers } from '../utils/crudController.js';
 import { reverseEntry } from '../utils/ledger.js';
 import {
@@ -403,8 +411,10 @@ export const createOrder = asyncHandler(async (req, res, next) => {
     }
   }
 
-  // Atomic reserve — throws (and unwinds itself) if any line lacks stock.
-  await reserveStock(lineItems, { allowOversell: true });
+  // Atomic — throws (and unwinds itself) if any line lacks stock. A counter sale leaves the shelf now; every other order
+  // only HOLDS its pieces (free to sell drops, the shelf does not) until it is dispatched (utils/orderStock.js).
+  if (isWalkIn) await reserveStock(lineItems, { allowOversell: true });
+  else await holdStock(lineItems, { allowOversell: true });
 
   let order;
   try {
@@ -439,6 +449,7 @@ export const createOrder = asyncHandler(async (req, res, next) => {
       counterAccount: isWalkIn ? advanceMoney?.account : undefined,
       status: isWalkIn ? ORDER_STATUS.DELIVERED : bookedFor ? ORDER_STATUS.BOOKED : undefined,
       bookedFor: !isWalkIn && bookedFor ? bookedFor : undefined,
+      stockReserved: !isWalkIn,
       paymentStatus: isWalkIn && owed <= 0 ? PAYMENT_STATUS.PAID : undefined,
       createdBy: req.user.id
     });
@@ -473,7 +484,7 @@ export const createOrder = asyncHandler(async (req, res, next) => {
   } catch (err) {
     // Order creation failed after stock was reserved — give it back, and drop
     // an order whose advance couldn't be booked rather than leave it half-made.
-    await releaseStock(lineItems);
+    await releaseStock(lineItems, { hold: !isWalkIn });
     if (order && !order.saleEntry) await Order.deleteOne({ _id: order._id });
 
     // Two sends of the same order racing (a double tap): the other one won the unique
@@ -572,26 +583,12 @@ export const updateOrder = asyncHandler(async (req, res, next) => {
     );
   }
 
-  // Stock reconciliation on a transaction-less DB: free the old reservation,
-  // take the new one. If the new one can't be met, restore the old exactly and
-  // reject — never leave a partial deduction (backend CLAUDE.md §5.3.2).
-  const oldItems = order.items.map(i => ({
-    product: i.product,
-    variantId: i.variantId,
-    quantity: i.quantity
-  }));
-  await releaseStock(oldItems);
-  try {
-    await reserveStock(newItems, { allowOversell: true });
-  } catch (err) {
-    await reserveStock(oldItems, { allowOversell: true }); // roll back to the pre-edit reservation
-    return next(err);
-  }
-
   // Phone is the customer identity — a changed number re-points to (or creates)
   // the right contact, mirroring createOrder.
   const customerPhone = normalizePhone(contactNumber);
-  // Moving the order to a blocked customer's number needs the same "create anyway" as a new order.
+  // Moving the order to a blocked customer's number needs the same "create anyway" as a new order. Asked BEFORE any stock
+  // moves: the screen answers this refusal by asking and sending again, so a refusal after the swap would leave the new
+  // lines held for an order that still has the old ones.
   if (customerPhone !== normalizePhone(order.contactNumber)) {
     const override = await assertNotBlocked(
       business,
@@ -601,6 +598,25 @@ export const updateOrder = asyncHandler(async (req, res, next) => {
     );
     if (override) order.blockedOverride = override;
   }
+
+  // Stock reconciliation on a transaction-less DB: free the old reservation,
+  // take the new one. If the new one can't be met, restore the old exactly and
+  // reject — never leave a partial deduction (backend CLAUDE.md §5.3.2).
+  const oldLines = stockLines(order);
+  const wasHeld = Boolean(order.stockReserved);
+  try {
+    await swapOrderStock(order, oldLines, newItems);
+  } catch (err) {
+    return next(err); // the old hold is already restored exactly
+  }
+  // If anything below fails, the swap is undone: new lines given back, old ones taken as they were.
+  const undoSwap = async () => {
+    await unholdStock(newItems);
+    if (wasHeld) await holdStock(oldLines, { allowOversell: true });
+    else await reserveStock(oldLines, { allowOversell: true });
+    order.stockReserved = wasHeld;
+  };
+
   const customer = await Customer.findOneAndUpdate(
     { business, phone: customerPhone },
     {
@@ -659,7 +675,12 @@ export const updateOrder = asyncHandler(async (req, res, next) => {
       to: `${count} item${count === 1 ? '' : 's'} · ${rupees(newTotal)}`
     });
   }
-  await order.save();
+  try {
+    await order.save();
+  } catch (err) {
+    await undoSwap();
+    return next(err);
+  }
 
   res.status(200).json({ success: true, data: order });
 });
@@ -688,7 +709,7 @@ const makeReplacement = async (original, body, userId, beforeCreate, { partial =
     newItems.reduce((s, i) => s + i.unitPrice * i.quantity, 0) +
     customWork.reduce((s, w) => s + w.price, 0);
   if (total < 0) throw new ErrorResponse("The replacement total can't be below 0", 400);
-  await reserveStock(newItems, { allowOversell: true });
+  await holdStock(newItems, { allowOversell: true });
   let undo;
   try {
     undo = beforeCreate ? await beforeCreate() : null;
@@ -712,6 +733,8 @@ const makeReplacement = async (original, body, userId, beforeCreate, { partial =
       exchangeOf: original._id,
       isSwap: Boolean(body.isSwap),
       exchangeCostRule: EXCHANGE_COST_RULE.NEW_PARCEL,
+      // A replacement is an open order like any other: it holds its pieces until it is dispatched.
+      stockReserved: true,
       createdBy: userId
     });
     if (partial) markPartialCreditMoved(original, replacement, credit?.amountPaisa ?? 0, userId);
@@ -748,7 +771,7 @@ const makeReplacement = async (original, body, userId, beforeCreate, { partial =
     }
     return replacement;
   } catch (err) {
-    await releaseStock(newItems);
+    await unholdStock(newItems);
     if (undo) await undo();
     throw err;
   }
@@ -1262,16 +1285,17 @@ export const updateOrderStatus = asyncHandler(async (req, res, next) => {
     order.deliveryChargePaisa = chargePaisa;
   }
 
-  // Leaving the flow into a terminal state returns the reserved stock.
+  // Leaving the flow into a terminal state gives the pieces back: an open order just ends its hold, a parcel that already
+  // left the shelf (returned) puts them back on it.
   if (status === ORDER_STATUS.CANCELLED || status === ORDER_STATUS.RETURNED) {
-    await releaseStock(order.items);
+    await giveBackOrderStock(order);
   }
 
   if (order.status === ORDER_STATUS.CANCELLED && status === ORDER_STATUS.CREATED) {
     // Its made-from-scratch pieces come back out of stock first — refused if one
     // was sold meanwhile, before anything else changes.
     await takeScratchBack(order, req.user.id);
-    await reserveStock(order.items, { allowOversell: true });
+    await holdForOrder(order);
     if (order.customCostWriteOff) {
       await reverseEntry(order.customCostWriteOff, {
         userId: req.user.id,
@@ -1364,7 +1388,15 @@ export const updateOrderStatus = asyncHandler(async (req, res, next) => {
   // The optional reason ("customer refused", "cancelled on call") lands on the
   // timeline entry the model writes for this change.
   order.$locals.statusNote = req.body.note;
-  await order.save();
+  // DISPATCH is where the pieces leave the shelf. Last, after everything that can refuse (booking, the courier), and put back
+  // if the save itself fails — never pieces gone from the shelf for an order still open.
+  const shipped = status === ORDER_STATUS.DISPATCHED && (await shipOrderStock(order));
+  try {
+    await order.save();
+  } catch (err) {
+    if (shipped) await undoShipOrderStock(order);
+    throw err;
+  }
 
   res.status(200).json({ success: true, data: order });
 });
@@ -1907,6 +1939,8 @@ export const cancelCourierParcel = asyncHandler(async (req, res, next) => {
   if (req.body?.reopen === true) {
     // Dispatching posted nothing and the stock is held the same before and after it, so undoing it
     // is just the order's own fields; the COD follows the advance again once it is not frozen.
+    // The parcel never left: its pieces are back on the shelf and held for this order again.
+    await undoShipOrderStock(order);
     order.status = ORDER_STATUS.CONFIRMED;
     order.dispatchedAt = undefined;
     order.trackingId = undefined;

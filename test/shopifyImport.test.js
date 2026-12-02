@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { connect, clear, disconnect, makeBusiness, oid, runHandler, userId } from './helpers/db.js';
 import { fakeShopify, orderNode, restoreShopify } from './helpers/shopify.js';
+import { assertInvariant } from './helpers/stockInvariant.js';
 import Order from '../models/Order.js';
 import Product from '../models/Product.js';
 import Role from '../models/Role.js';
@@ -197,6 +198,17 @@ test('the same person ordering twice the same day to the same address becomes ON
   assert.ok(order.activity.some(a => a.system && /Another Shopify order/.test(a.text)));
   assert.equal(await stockOf('M'), 9);
   assert.equal(await stockOf('L'), 9, 'the second order’s piece is held too');
+  // Round 20: both pieces are HELD for the open order — free to sell drops, the shelf still has them, nothing is held twice.
+  const held = await Product.findById(product._id);
+  assert.deepEqual(
+    held.variants.map(v => [v.label, v.stock, v.reserved]),
+    [
+      ['M', 9, 1],
+      ['L', 9, 1]
+    ]
+  );
+  assert.equal(held.totalReserved, 2);
+  await assertInvariant(biz._id);
 
   const note = await Notification.findOne({ title: /added to #/ });
   assert.ok(note, 'a notification says a new order arrived');

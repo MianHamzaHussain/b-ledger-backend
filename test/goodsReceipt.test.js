@@ -220,6 +220,26 @@ test('more than is left on the line is refused and nothing changes', async () =>
   assert.equal(await JournalEntry.countDocuments(), entries0);
 });
 
+test('pieces held for an open order can not go back to the supplier, and the message says they are held', async () => {
+  const ctx = await setup();
+  const receipt = await receive(ctx, {
+    lines: [
+      { product: String(ctx.product._id), variantId: ctx.idOf('L'), quantity: 10, unitCost: 1000 }
+    ]
+  });
+  // An open order holds 8 of them: they are still on the shelf, but promised (free to sell drops by 8).
+  await Product.updateOne(
+    { _id: ctx.product._id, 'variants._id': ctx.idOf('L') },
+    { $inc: { 'variants.$.stock': -8, 'variants.$.reserved': 8, totalStock: -8, totalReserved: 8 } }
+  );
+  await assert.rejects(
+    sendBack(ctx, await reload(receipt._id), [
+      { lineId: String(receipt.lines[0]._id), quantity: 3 }
+    ]),
+    /Only 2 of Test Product \(L\) left to send back \(8 more are held for open orders\)/
+  );
+});
+
 test('only what is still on the shelf can go back — sold pieces can not', async () => {
   const ctx = await setup();
   const receipt = await receive(ctx, {

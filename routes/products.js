@@ -76,7 +76,7 @@ router
       Product,
       { path: 'brand', select: 'name' },
       ['name', 'articleNumber'],
-      'articleNumber name status variantCount totalStock customized brand'
+      'articleNumber name status variantCount totalStock totalReserved customized brand'
     ),
     getProducts
   )

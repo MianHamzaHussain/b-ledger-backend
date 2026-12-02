@@ -90,6 +90,8 @@ export const updateProduct = asyncHandler(async (req, res) => {
           // Preserved from the DB — never taken from the form.
           costPrice: existing.costPrice,
           stock: existing.stock,
+          // Held for open orders — written by the order flow only, so an edit must carry it or wipe it.
+          reserved: existing.reserved,
           barcode: existing.barcode
         };
       }
