@@ -21,6 +21,7 @@ import {
 } from './helpers/exchange.js';
 import Order from '../models/Order.js';
 import Product from '../models/Product.js';
+import Customer from '../models/Customer.js';
 import {
   createOrder,
   updateOrder,
@@ -242,6 +243,43 @@ test('editing an open order: more pieces, another size — exact on both sizes; 
     'the old hold is restored exactly'
   );
   assert.equal((await Order.findById(order._id)).items[0].quantity, 4);
+  await assertInvariant(ctx.biz._id);
+});
+
+test('an edit to a blocked number is refused before any stock moves — the screen asks and sends again, so nothing may drift', async () => {
+  const ctx = await ctxFor();
+  const order = await place(ctx, [line(ctx, 0, 2)]);
+  await Customer.create({
+    business: ctx.biz._id,
+    name: 'Blocked Buyer',
+    phone: '03009998888',
+    isBlocked: true,
+    blockedReason: 'refused three parcels',
+    createdBy: userId
+  });
+  const toBlocked = async confirmBlocked =>
+    runHandler(updateOrder, {
+      resource: await Order.findById(order._id),
+      user: { id: userId },
+      body: {
+        ...orderCreateSchema.parse({
+          business: String(ctx.biz._id),
+          customerName: 'Blocked Buyer',
+          contactNumber: '03009998888',
+          items: [line(ctx, 1, 3)]
+        }),
+        ...(confirmBlocked ? { confirmBlocked: true } : {})
+      }
+    });
+  const before = [await nums(ctx, 0), await nums(ctx, 1)];
+
+  await assert.rejects(toBlocked(false), /blocked/);
+  assert.deepEqual([await nums(ctx, 0), await nums(ctx, 1)], before, 'the refusal moved nothing');
+  await assertInvariant(ctx.biz._id);
+
+  await toBlocked(true);
+  assert.equal((await nums(ctx, 0)).onOrders, 0);
+  assert.equal((await nums(ctx, 1)).onOrders, 3);
   await assertInvariant(ctx.biz._id);
 });
 

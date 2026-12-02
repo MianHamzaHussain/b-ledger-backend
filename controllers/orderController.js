@@ -583,19 +583,12 @@ export const updateOrder = asyncHandler(async (req, res, next) => {
     );
   }
 
-  // Stock reconciliation on a transaction-less DB: free the old reservation,
-  // take the new one. If the new one can't be met, restore the old exactly and
-  // reject — never leave a partial deduction (backend CLAUDE.md §5.3.2).
-  try {
-    await swapOrderStock(order, stockLines(order), newItems);
-  } catch (err) {
-    return next(err); // the old hold is already restored exactly
-  }
-
   // Phone is the customer identity — a changed number re-points to (or creates)
   // the right contact, mirroring createOrder.
   const customerPhone = normalizePhone(contactNumber);
-  // Moving the order to a blocked customer's number needs the same "create anyway" as a new order.
+  // Moving the order to a blocked customer's number needs the same "create anyway" as a new order. Asked BEFORE any stock
+  // moves: the screen answers this refusal by asking and sending again, so a refusal after the swap would leave the new
+  // lines held for an order that still has the old ones.
   if (customerPhone !== normalizePhone(order.contactNumber)) {
     const override = await assertNotBlocked(
       business,
@@ -605,6 +598,25 @@ export const updateOrder = asyncHandler(async (req, res, next) => {
     );
     if (override) order.blockedOverride = override;
   }
+
+  // Stock reconciliation on a transaction-less DB: free the old reservation,
+  // take the new one. If the new one can't be met, restore the old exactly and
+  // reject — never leave a partial deduction (backend CLAUDE.md §5.3.2).
+  const oldLines = stockLines(order);
+  const wasHeld = Boolean(order.stockReserved);
+  try {
+    await swapOrderStock(order, oldLines, newItems);
+  } catch (err) {
+    return next(err); // the old hold is already restored exactly
+  }
+  // If anything below fails, the swap is undone: new lines given back, old ones taken as they were.
+  const undoSwap = async () => {
+    await unholdStock(newItems);
+    if (wasHeld) await holdStock(oldLines, { allowOversell: true });
+    else await reserveStock(oldLines, { allowOversell: true });
+    order.stockReserved = wasHeld;
+  };
+
   const customer = await Customer.findOneAndUpdate(
     { business, phone: customerPhone },
     {
@@ -663,7 +675,12 @@ export const updateOrder = asyncHandler(async (req, res, next) => {
       to: `${count} item${count === 1 ? '' : 's'} · ${rupees(newTotal)}`
     });
   }
-  await order.save();
+  try {
+    await order.save();
+  } catch (err) {
+    await undoSwap();
+    return next(err);
+  }
 
   res.status(200).json({ success: true, data: order });
 });
