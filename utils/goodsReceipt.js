@@ -302,9 +302,14 @@ export const returnToSupplier = async ({ receipt, items, date, note, userId }) =
       { _id: line.product, 'variants._id': line.variantId },
       { 'variants.$': 1 }
     ).lean();
+    // Free to sell is the limit: a piece an open order is holding is promised, so it can not go back to the supplier.
     const stock = product?.variants?.[0]?.stock ?? 0;
+    const held = product?.variants?.[0]?.reserved ?? 0;
     if (stock < quantity) {
-      throw new ErrorResponse(`Only ${stock} of ${lineName(line)} left to send back`, 400);
+      throw new ErrorResponse(
+        `Only ${Math.max(0, stock)} of ${lineName(line)} left to send back${held > 0 ? ` (${held} more ${held === 1 ? 'is' : 'are'} held for open orders)` : ''}`,
+        400
+      );
     }
   }
 

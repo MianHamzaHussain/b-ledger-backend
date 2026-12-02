@@ -56,6 +56,16 @@ const VariantSchema = new mongoose.Schema(
       type: Number,
       default: 0
     },
+    /**
+     * Pieces held for OPEN orders (created, pending, booked, confirmed) — still physically on the shelf, but promised.
+     * `stock` is what is FREE TO SELL (shelf minus these), so every check written against `stock` stays right; the
+     * pieces ON THE SHELF are `stock + reserved`, computed, never stored. They leave the shelf at dispatch
+     * (`shipHeldStock`, utils/stock.js). No `min`, for the same reason as `stock`.
+     */
+    reserved: {
+      type: Number,
+      default: 0
+    },
     barcode: { type: String }
   },
   { _id: true }
@@ -118,6 +128,8 @@ const ProductSchema = new mongoose.Schema(
      * `utils/stock.js` (order reserve/release bypasses the hook).
      */
     totalStock: { type: Number, default: 0 },
+    /** Σ of the sizes' `reserved` — pieces held for open orders; kept in step in the same atomic write as the size. */
+    totalReserved: { type: Number, default: 0 },
     variantCount: { type: Number, default: 0 },
     /**
      * A made-from-scratch piece whose order fell through, put into stock so a
@@ -213,6 +225,7 @@ ProductSchema.pre('save', async function () {
   }
   this.variantCount = this.variants.length;
   this.totalStock = this.variants.reduce((sum, v) => sum + (v.stock || 0), 0);
+  this.totalReserved = this.variants.reduce((sum, v) => sum + (v.reserved || 0), 0);
 });
 
 export default mongoose.model('Product', ProductSchema);

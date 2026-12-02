@@ -359,6 +359,12 @@ const OrderSchema = new mongoose.Schema(
     },
     /** Held while a void is running, so two taps cannot both reverse the order. A claim older than 10 minutes is stale. */
     voidingAt: { type: Date },
+    /**
+     * True while this order's pieces are HELD in `reserved` (an open order taken under the on-shelf rule). Dispatch takes
+     * them off the shelf and clears it. An open order taken BEFORE that rule has no flag: its pieces were already taken
+     * off `stock`, so nothing may be taken off `reserved` for it (utils/orderStock.js).
+     */
+    stockReserved: { type: Boolean, default: false },
     /** Set when the order was entered for a blocked customer with "create anyway" — who, when, why they were blocked. */
     blockedOverride: {
       type: new mongoose.Schema(

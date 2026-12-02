@@ -24,7 +24,13 @@ import ErrorResponse from './errorResponse.js';
  *
  * Items are `{ product, variantId, quantity, productName? }`.
  */
-export const reserveStock = async (items, { allowOversell = false } = {}) => {
+export const reserveStock = async (items, { allowOversell = false, hold = false } = {}) => {
+  // `hold` also counts the pieces as held for an open order: the shelf still has them, free-to-sell does not.
+  const inc = n => ({
+    'variants.$.stock': -n,
+    totalStock: -n,
+    ...(hold ? { 'variants.$.reserved': n, totalReserved: n } : {})
+  });
   const keepsSelling = allowOversell ? await oversellLines(items) : new Set();
   const taken = [];
 
@@ -34,7 +40,7 @@ export const reserveStock = async (items, { allowOversell = false } = {}) => {
     if (keepsSelling.has(lineKey(item.product, item.variantId))) {
       const after = await Product.findOneAndUpdate(
         { _id: item.product, variants: { $elemMatch: { _id: item.variantId } } },
-        { $inc: { 'variants.$.stock': -item.quantity, totalStock: -item.quantity } },
+        { $inc: inc(item.quantity) },
         // No positional projection: Mongo refuses it together with returning the new document.
         { returnDocument: 'after', projection: { variants: 1 } }
       ).lean();
@@ -57,7 +63,7 @@ export const reserveStock = async (items, { allowOversell = false } = {}) => {
         },
         // Keep the denormalised `totalStock` in step atomically — it is what the
         // lean product list shows, and this $inc bypasses the save hook.
-        { $inc: { 'variants.$.stock': -item.quantity, totalStock: -item.quantity } }
+        { $inc: inc(item.quantity) }
       );
       if (result.modifiedCount === 1) {
         taken.push(item);
@@ -66,7 +72,7 @@ export const reserveStock = async (items, { allowOversell = false } = {}) => {
     }
 
     // Roll back everything already reserved for this order, then fail.
-    await releaseStock(taken);
+    await releaseStock(taken, { hold });
     throw new ErrorResponse(
       allowOversell
         ? `Not enough stock for ${item.productName || 'an item'} — turn on "Keep selling when out of stock" on the article to take the order anyway`
@@ -101,11 +107,55 @@ const oversellLines = async items => {
 };
 
 /** Return stock to inventory — used on cancel/return, and to unwind a failed reserve. */
-export const releaseStock = async items => {
+export const releaseStock = async (items, { hold = false } = {}) => {
   for (const item of items) {
     await Product.updateOne(
       { _id: item.product, 'variants._id': item.variantId },
-      { $inc: { 'variants.$.stock': item.quantity, totalStock: item.quantity } }
+      {
+        $inc: {
+          'variants.$.stock': item.quantity,
+          totalStock: item.quantity,
+          // Giving back a HELD piece also ends the hold: it never left the shelf.
+          ...(hold ? { 'variants.$.reserved': -item.quantity, totalReserved: -item.quantity } : {})
+        }
+      }
+    );
+  }
+};
+
+/**
+ * Stock for an OPEN order (created, pending, booked, confirmed): the pieces are promised, not gone. Free to sell
+ * (`stock`) drops now, so the next customer can not be sold the same piece, but the shelf still holds them until dispatch
+ * (`shipHeldStock`). Same atomic, never-oversell write as `reserveStock`; the caller sets `order.stockReserved`.
+ */
+export const holdStock = (items, options = {}) => reserveStock(items, { ...options, hold: true });
+
+/** An open order is edited or cancelled: the held pieces become free to sell again. */
+export const unholdStock = items => releaseStock(items, { hold: true });
+
+/**
+ * DISPATCH: the held pieces leave the shelf. Free to sell does not move (it dropped when the order was held); only the
+ * hold ends, which is what lowers "on the shelf" (`stock + reserved`).
+ */
+export const shipHeldStock = async items => {
+  for (const item of items) {
+    await Product.updateOne(
+      { _id: item.product, 'variants._id': item.variantId },
+      { $inc: { 'variants.$.reserved': -item.quantity, totalReserved: -item.quantity } }
+    );
+  }
+};
+
+/**
+ * The reverse of dispatch: a parcel that never left (cancelled at the courier before pickup) is back on the shelf and held
+ * again for its order. It is also how an open order taken under the OLD rule (pieces already off `stock`) becomes a held
+ * one — the same arithmetic.
+ */
+export const reholdShipped = async items => {
+  for (const item of items) {
+    await Product.updateOne(
+      { _id: item.product, 'variants._id': item.variantId },
+      { $inc: { 'variants.$.reserved': item.quantity, totalReserved: item.quantity } }
     );
   }
 };
