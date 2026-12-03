@@ -1,8 +1,8 @@
 import { test, before, after, afterEach, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import crypto from 'node:crypto';
 import { connect, clear, disconnect, makeBusiness, oid, runHandler, userId } from './helpers/db.js';
 import { fakeShopify, orderNode, restoreShopify } from './helpers/shopify.js';
+import { graphql, ShopifyError } from '../utils/shopify/client.js';
 import { assertInvariant } from './helpers/stockInvariant.js';
 import Order from '../models/Order.js';
 import Product from '../models/Product.js';
@@ -18,12 +18,10 @@ import { importOrder, retryHolds } from '../utils/shopify/importer.js';
 import { syncConnection } from '../utils/shopify/sync.js';
 import {
   clearShopifyCooldown,
-  connectShopify,
   disconnectShopify,
   getShopify,
   ignoreHold,
   linkVariant,
-  receiveShopifyWebhook,
   syncNow
 } from '../controllers/shopifyController.js';
 
@@ -67,17 +65,20 @@ beforeEach(async () => {
       { label: 'L', costPrice: 0, salePrice: 16000, stock: 10 }
     ]
   });
+  // A one-click connection with a token that has plenty of time left, so no renewal is needed.
   connection = await ShopifyConnection.create({
     business: biz._id,
     shop: 'test-shop',
-    clientId: 'client-id-123',
-    clientSecretEnc: encryptSecret(SECRET),
+    authType: 'oauth',
+    accessTokenEnc: encryptSecret('at_live'),
+    refreshTokenEnc: encryptSecret('rt_live'),
+    tokenExpiresAt: new Date(Date.now() + 30 * 60_000),
     isActive: true,
     goLiveAt: new Date('2020-01-01T00:00:00Z'),
     createdBy: actor._id
   });
   connection = await ShopifyConnection.findById(connection._id).select(
-    '+clientSecretEnc +accessTokenEnc'
+    '+accessTokenEnc +refreshTokenEnc'
   );
 });
 
@@ -339,7 +340,7 @@ test('a sync brings in what Shopify has, joins the duplicates, and a second sync
   const second = await syncConnection(connection._id);
   assert.equal(second.created + second.merged, 0);
   assert.equal(await Order.countDocuments({ business: biz._id }), 1);
-  assert.ok(fake.tokenRequests >= 1);
+  assert.ok(fake.orderQueries >= 1);
 });
 
 test('a sync that cannot reach Shopify says why on the connection, and tries again next time', async () => {
@@ -362,73 +363,6 @@ test('if the person who connected Shopify is no longer active, the sync says so 
 });
 
 // ── connecting ───────────────────────────────────────────────────────────────
-
-const connectBody = extra => ({
-  business: String(biz._id),
-  shop: 'https://Test-Shop.myshopify.com/',
-  clientId: 'client-id-123',
-  clientSecret: SECRET,
-  ...extra
-});
-
-test('connecting tests the credentials, saves the secret encrypted, starts today, and never sends the secret back', async () => {
-  await ShopifyConnection.deleteMany({});
-  fakeShopify();
-  const out = await runHandler(connectShopify, {
-    user: actor,
-    accessFilter: {},
-    body: connectBody()
-  });
-
-  assert.equal(out.body.data.connected, true);
-  assert.equal(out.body.data.shop, 'test-shop', 'the address is cleaned to its subdomain');
-  assert.equal(out.body.data.shopName, 'Test Store');
-  assert.equal(out.body.data.hasSecret, true);
-  assert.ok(!JSON.stringify(out.body).includes(SECRET));
-
-  const saved = await ShopifyConnection.findOne({ business: biz._id }).select('+clientSecretEnc');
-  assert.ok(saved.clientSecretEnc);
-  assert.ok(!saved.clientSecretEnc.includes(SECRET));
-  assert.ok(
-    Math.abs(saved.goLiveAt.getTime() - Date.now()) < 60_000,
-    'older orders are never brought in'
-  );
-});
-
-test('a wrong store address, wrong id or secret, or a store in another organization each get plain words', async () => {
-  await ShopifyConnection.deleteMany({});
-  const attempt = () =>
-    runHandler(connectShopify, { user: actor, accessFilter: {}, body: connectBody() });
-
-  fakeShopify({ tokenStatus: 404 });
-  await assert.rejects(attempt, /does not know that store address/);
-  fakeShopify({ tokenStatus: 400, tokenBody: { error: 'invalid_client' } });
-  await assert.rejects(attempt, /did not accept that Client ID and Client secret/);
-  fakeShopify({ tokenStatus: 400, tokenBody: { error: 'shop_not_permitted' } });
-  await assert.rejects(attempt, /not in the same Shopify organization/);
-  assert.equal(await ShopifyConnection.countDocuments(), 0, 'nothing was saved');
-});
-
-test('a first connection must have the secret; a later change may keep the saved one', async () => {
-  await ShopifyConnection.deleteMany({});
-  fakeShopify();
-  await assert.rejects(
-    runHandler(connectShopify, {
-      user: actor,
-      accessFilter: {},
-      body: connectBody({ clientSecret: undefined })
-    }),
-    /Enter the Client secret/
-  );
-
-  await runHandler(connectShopify, { user: actor, accessFilter: {}, body: connectBody() });
-  const again = await runHandler(connectShopify, {
-    user: actor,
-    accessFilter: {},
-    body: connectBody({ clientSecret: undefined, clientId: 'new-client-id-456' })
-  });
-  assert.equal(again.body.data.clientId, 'new-client-id-456');
-});
 
 test('the status says what is going on; a business outside the person’s own is not found', async () => {
   await Order.create({
@@ -473,7 +407,7 @@ test('"check now" is limited to once a minute per business', async () => {
   );
 });
 
-test('disconnecting forgets the secret but keeps every order already brought in', async () => {
+test('disconnecting forgets the tokens but keeps every order already brought in', async () => {
   fakeShopify({ orders: [orderNode({ number: 51486 })] });
   await syncConnection(connection._id);
 
@@ -484,6 +418,49 @@ test('disconnecting forgets the secret but keeps every order already brought in'
   });
   assert.equal(await ShopifyConnection.countDocuments(), 0);
   assert.equal(await Order.countDocuments({ business: biz._id }), 1);
+});
+
+// ── a connection made the old way (typed keys, removed in Round 23) ──────────
+
+const oldWayRow = () =>
+  ShopifyConnection.collection.insertOne({
+    business: biz._id,
+    shop: 'old-shop',
+    authType: 'client-credentials',
+    clientId: 'client-id-123',
+    clientSecretEnc: 'not-a-real-secret',
+    isActive: false,
+    goLiveAt: new Date('2020-01-01T00:00:00Z'),
+    createdBy: actor._id
+  });
+
+test('a stopped connection made the old way is reported as needing to be connected again, with no key in the reply', async () => {
+  await ShopifyConnection.deleteMany({});
+  await oldWayRow();
+  const out = await runHandler(getShopify, {
+    user: actor,
+    accessFilter: {},
+    query: { business: String(biz._id) }
+  });
+  assert.equal(out.body.data.needsReconnect, true);
+  assert.equal(out.body.data.clientId, undefined);
+  assert.equal(out.body.data.hasSecret, undefined);
+  assert.ok(!JSON.stringify(out.body).includes('not-a-real-secret'));
+});
+
+test('a connection made the old way can never be used: it is stopped, says to connect again, and Shopify is not called', async () => {
+  await ShopifyConnection.deleteMany({});
+  await oldWayRow();
+  await ShopifyConnection.collection.updateOne({ shop: 'old-shop' }, { $set: { isActive: true } });
+  const fake = fakeShopify();
+  const old = await ShopifyConnection.findOne({ shop: 'old-shop' });
+
+  await assert.rejects(
+    graphql(old, '{ shop { name } }'),
+    err => err instanceof ShopifyError && err.reconnect === true
+  );
+  assert.equal(fake.calls.length, 0, 'no request left the building');
+  assert.equal((await ShopifyConnection.findById(old._id)).isActive, false);
 });
 
 test('linking a product by hand is checked against this business’s stock, and releases the waiting orders', async () => {
@@ -522,55 +499,6 @@ test('a waiting order can be put aside', async () => {
 });
 
 // ── the webhook ──────────────────────────────────────────────────────────────
-
-/** Call the webhook handler the way Express would, with the exact bytes Shopify sent. */
-const webhook = async ({
-  body = '{}',
-  secret = SECRET,
-  shop = 'test-shop.myshopify.com',
-  signature
-}) => {
-  const raw = Buffer.from(body);
-  const sig = signature ?? crypto.createHmac('sha256', secret).update(raw).digest('base64');
-  const headers = { 'x-shopify-shop-domain': shop, 'x-shopify-hmac-sha256': sig };
-  const result = { code: null };
-  const res = {
-    headersSent: false,
-    status(code) {
-      result.code = code;
-      return this;
-    },
-    end() {
-      this.headersSent = true;
-      return this;
-    }
-  };
-  await receiveShopifyWebhook({ body: raw, get: name => headers[name.toLowerCase()] }, res);
-  return result.code;
-};
-
-test('a correctly signed webhook brings the new orders in; a wrong signature or an unknown store is refused alike', async () => {
-  fakeShopify({ orders: [orderNode({ number: 51486 })] });
-
-  assert.equal(await webhook({ signature: 'not-the-signature' }), 401);
-  assert.equal(await webhook({ secret: 'another-secret-entirely' }), 401);
-  assert.equal(await webhook({ shop: 'nobody.myshopify.com' }), 401);
-  assert.equal(
-    await Order.countDocuments({ business: biz._id }),
-    0,
-    'nothing happened for a refused call'
-  );
-
-  assert.equal(await webhook({}), 200);
-  assert.equal(await Order.countDocuments({ business: biz._id }), 1);
-  assert.equal((await ShopifyConnection.findById(connection._id)).webhookActive, true);
-});
-
-test('the webhook does not trust its own body: a tampered body with the old signature is refused', async () => {
-  const raw = '{"id":1}';
-  const sig = crypto.createHmac('sha256', SECRET).update(Buffer.from(raw)).digest('base64');
-  assert.equal(await webhook({ body: '{"id":2}', signature: sig }), 401);
-});
 
 // ── matching a line to stock ─────────────────────────────────────────────────
 

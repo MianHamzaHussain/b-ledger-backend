@@ -27,7 +27,6 @@ import { createShutdown } from './utils/shutdown.js';
 import { reminderStatus, startBookingReminders } from './utils/bookingReminders.js';
 import { courierSyncStatus, startCourierSync } from './utils/courierSync.js';
 import { confirmOneFromCourier } from './controllers/orderController.js';
-import { receiveShopifyWebhook } from './controllers/shopifyController.js';
 import { receiveAppWebhook } from './controllers/shopifyWebhookController.js';
 import ShopifyConnection from './models/ShopifyConnection.js';
 import { shopifySyncStatus, startShopifySync } from './utils/shopify/sync.js';
@@ -97,14 +96,8 @@ app.use(
   })
 );
 
-// Shopify signs its webhook over the exact bytes it sends, so this one route gets the raw body — before the JSON
-// parser below would turn it into an object and the signature could no longer be checked.
-app.post(
-  '/api/v1/integrations/shopify/webhook',
-  express.raw({ type: '*/*', limit: '2mb' }),
-  receiveShopifyWebhook
-);
-// B Ledger's own Shopify app: one address for every store (orders, uninstall, and Shopify's privacy requests).
+// Shopify signs its webhooks over the exact bytes it sends, so these routes get the raw body, before the JSON parser below would
+// turn it into an object and the signature could no longer be checked. B Ledger's own Shopify app: one address for every store (orders, uninstall, and Shopify's privacy requests).
 app.post(
   '/api/v1/integrations/shopify/webhooks',
   express.raw({ type: '*/*', limit: '2mb' }),

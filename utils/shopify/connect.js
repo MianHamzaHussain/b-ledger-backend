@@ -6,8 +6,8 @@ import { resolvePermissions } from '../permissions.js';
 import { graphql } from './client.js';
 
 /**
- * Saving a one-click connection, and who may make one. Used by every way a store gets connected (the main button, the
- * "type your store address" box, and the finish page after an install that began on Shopify), so the rules live once.
+ * Saving a one-click connection, and who may make one. Used by every way a store gets connected (the main button, and the
+ * finish page after an install that began on Shopify), so the rules live once.
  */
 
 /** A refused trip, with a short code the web app turns into a sentence. */
@@ -82,7 +82,8 @@ export const saveOauthConnection = async ({ business, shop, tokens, userId }) =>
         // Automation starts the day it is connected: older orders are never brought in.
         $setOnInsert: { goLiveAt: new Date() }
       },
-      { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
+      // strict: false — the typed-key fields are no longer in the schema, but an old row may still hold them.
+      { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true, strict: false }
     ).select('+accessTokenEnc +refreshTokenEnc');
   } catch (err) {
     // Two people connecting the same store at the same moment: the database's unique index decides.
@@ -99,4 +100,20 @@ export const saveOauthConnection = async ({ business, shop, tokens, userId }) =>
   }
   logger.info({ userId: String(userId), business: String(business), shop }, 'shopify connected');
   return saved;
+};
+
+/**
+ * Does Shopify still accept this store's saved connection? One cheap question. `no` only when Shopify itself says so (the
+ * token was refused, or could not be renewed because the app was removed); a busy Shopify or a lost network is `unknown`,
+ * because a store must never be disconnected over a slow answer.
+ */
+export const shopifyStillAccepts = async connection => {
+  try {
+    await graphql(connection, '{ shop { name } }');
+    return 'yes';
+  } catch (err) {
+    if (err.reconnect || err.rejected) return 'no';
+    logger.warn({ shop: connection.shop }, 'shopify check at the app address was inconclusive');
+    return 'unknown';
+  }
 };

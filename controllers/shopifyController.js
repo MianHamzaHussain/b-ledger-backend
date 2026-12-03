@@ -1,4 +1,3 @@
-import crypto from 'node:crypto';
 import ShopifyApp from '../models/ShopifyApp.js';
 import ShopifyConnection from '../models/ShopifyConnection.js';
 import ShopifyHold from '../models/ShopifyHold.js';
@@ -8,19 +7,16 @@ import Product from '../models/Product.js';
 import asyncHandler from '../middlewares/asyncHandler.js';
 import ErrorResponse from '../utils/errorResponse.js';
 import logger from '../utils/logger.js';
-import { decryptSecret, encryptSecret } from '../utils/secretBox.js';
-import { cleanShop, graphql, requestToken } from '../utils/shopify/client.js';
 import { assertBusinessInScope } from '../utils/shopify/connect.js';
 import { appCredentials } from '../utils/shopify/oauth.js';
 import { retryHolds } from '../utils/shopify/importer.js';
-import { actorFor, registerWebhook, syncConnection } from '../utils/shopify/sync.js';
+import { actorFor, syncConnection } from '../utils/shopify/sync.js';
 
 /**
  * The Shopify connection of a business — one place to connect the store, see how it is doing, and fix the orders
- * that could not come in by themselves. Credentials go in once, are saved encrypted, and are never sent back.
+ * that could not come in by themselves. Tokens are saved encrypted and never sent back.
  *
  * @route  GET    /api/v1/integrations/shopify?business=            (integrations:read — scoped)
- * @route  PUT    /api/v1/integrations/shopify                      (integrations:update)
  * @route  DELETE /api/v1/integrations/shopify?business=            (integrations:update)
  * @route  POST   /api/v1/integrations/shopify/sync                 (integrations:update, once a minute)
  * @route  GET    /api/v1/integrations/shopify/holds?business=      (integrations:read)
@@ -32,7 +28,7 @@ const assertInScope = assertBusinessInScope;
 
 /**
  * What can this business do to connect? `configured`: the app that serves it (the public one, or one an admin gave this business)
- * has its Client ID and secret, and the server knows its own public address — so "type your store address" works.
+ * has its Client ID and secret, and the server knows its own public address.
  * `oneClick`: it also has an install link, so the big Connect Shopify button works too. The screen shows only what can work.
  */
 const readiness = async business => {
@@ -53,14 +49,12 @@ const view = async (connection, business) => {
     connected: true,
     configured,
     oneClick,
-    // One-click (`oauth`) or the old way (the business made its own app and typed its keys).
-    authType: connection.authType ?? 'client-credentials',
-    // An inactive one-click connection cannot work until it is connected again (the store removed the app, or Shopify refused).
-    needsReconnect: oauth && !connection.isActive,
+    authType: connection.authType,
+    // A stopped connection cannot work until it is connected again (the store removed the app, or Shopify refused). One made the
+    // old way (typed keys, removed in Round 23) can never work, so it asks for the same.
+    needsReconnect: !connection.isActive || !oauth,
     shop: connection.shop,
     shopName: connection.shopName ?? null,
-    clientId: oauth ? null : connection.clientId,
-    hasSecret: !oauth,
     isActive: connection.isActive,
     goLiveAt: connection.goLiveAt,
     lastSyncAt: connection.lastSyncAt ?? null,
@@ -77,53 +71,6 @@ export const getShopify = asyncHandler(async (req, res) => {
   assertInScope(req, business);
   const connection = await ShopifyConnection.findOne({ business });
   res.status(200).json({ success: true, data: await view(connection, business) });
-});
-
-export const connectShopify = asyncHandler(async (req, res) => {
-  const { business, clientId } = req.body;
-  const shop = cleanShop(req.body.shop);
-  assertInScope(req, business);
-
-  const existing = await ShopifyConnection.findOne({ business }).select('+clientSecretEnc');
-  const secret =
-    req.body.clientSecret ??
-    (existing?.clientSecretEnc ? decryptSecret(existing.clientSecretEnc) : '');
-  if (!secret) throw new ErrorResponse('Enter the Client secret', 400);
-
-  // Asking for a token is the test: it needs the right address, ID and secret, and the app installed on the store.
-  const token = await requestToken({ shop, clientId, clientSecret: secret });
-
-  const saved = await ShopifyConnection.findOneAndUpdate(
-    { business },
-    {
-      $set: {
-        shop,
-        clientId,
-        clientSecretEnc: encryptSecret(secret),
-        accessTokenEnc: encryptSecret(token.accessToken),
-        tokenExpiresAt: token.expiresAt,
-        authType: 'client-credentials',
-        isActive: true,
-        updatedBy: req.user.id
-      },
-      // Automation starts the day it is connected: older orders are never brought in.
-      $setOnInsert: { goLiveAt: new Date(), createdBy: req.user.id },
-      $unset: { lastError: 1, refreshTokenEnc: 1, uninstalledAt: 1 }
-    },
-    { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
-  ).select('+clientSecretEnc +accessTokenEnc');
-
-  try {
-    const data = await graphql(saved, '{ shop { name } }');
-    saved.shopName = data.shop?.name?.trim();
-  } catch (err) {
-    logger.warn({ err: err.message }, 'shopify shop name not read');
-  }
-  saved.webhookActive = await registerWebhook(saved);
-  await saved.save();
-
-  logger.info({ userId: req.user.id, business: String(business), shop }, 'shopify connected');
-  res.status(200).json({ success: true, data: await view(saved) });
 });
 
 export const disconnectShopify = asyncHandler(async (req, res) => {
@@ -198,37 +145,3 @@ export const ignoreHold = asyncHandler(async (req, res) => {
   );
   res.status(200).json({ success: true, data: {} });
 });
-
-/**
- * Shopify says an order was placed. The call is signed with the app's Client secret over the exact bytes sent —
- * anything that does not check out gets one and the same answer, so it reveals nothing about which stores exist.
- * The call only means "ask Shopify what is new"; nothing in its body is trusted.
- *
- * @route  POST /api/v1/integrations/shopify/webhook   (mounted before the JSON parser: it needs the raw bytes)
- */
-export const receiveShopifyWebhook = async (req, res) => {
-  try {
-    const shop = cleanShop(req.get('X-Shopify-Shop-Domain'));
-    const signature = req.get('X-Shopify-Hmac-Sha256') ?? '';
-    const connection = shop
-      ? await ShopifyConnection.findOne({ shop, isActive: true }).select('+clientSecretEnc')
-      : null;
-    if (!connection || !Buffer.isBuffer(req.body)) return res.status(401).end();
-
-    const expected = crypto
-      .createHmac('sha256', decryptSecret(connection.clientSecretEnc))
-      .update(req.body)
-      .digest('base64');
-    const a = Buffer.from(signature);
-    const b = Buffer.from(expected);
-    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return res.status(401).end();
-
-    // Answer quickly (Shopify waits only a few seconds), then do the work.
-    res.status(200).end();
-    await ShopifyConnection.updateOne({ _id: connection._id }, { $set: { webhookActive: true } });
-    await syncConnection(connection._id);
-  } catch (err) {
-    logger.error({ err }, 'shopify webhook failed');
-    if (!res.headersSent) res.status(401).end();
-  }
-};
