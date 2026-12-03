@@ -10,6 +10,7 @@ import { toPaisa } from '../utils/money.js';
 import { PARTY_TYPES } from '../utils/constants.js';
 import {
   receiveGoods,
+  correctReceiptCost,
   returnToSupplier,
   returnableOf,
   undoReceipt
@@ -209,5 +210,20 @@ export const returnGoods = asyncHandler(async (req, res) => {
  */
 export const undoGoodsReceipt = asyncHandler(async (req, res) => {
   const receipt = await undoReceipt({ receipt: req.resource, userId: req.user.id });
+  res.status(200).json({ success: true, data: await withStock(receipt) });
+});
+
+/**
+ * @desc   The supplier's price was wrong on some lines: correct it. Stock never moves; the supplier's bill does, by the
+ *         difference on the pieces we kept (see `correctReceiptCost`).
+ * @route  POST /api/v1/goods-receipts/:id/correct-cost  (goodsReceipts:update + costs:read — scoped)
+ */
+export const correctGoodsCost = asyncHandler(async (req, res) => {
+  const receipt = await correctReceiptCost({
+    receipt: req.resource,
+    items: req.body.lines.map(l => ({ lineId: l.line, unitCostPaisa: toPaisa(l.unitCost) })),
+    reason: req.body.reason,
+    userId: req.user.id
+  });
   res.status(200).json({ success: true, data: await withStock(receipt) });
 });

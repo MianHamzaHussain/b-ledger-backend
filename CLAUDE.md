@@ -833,6 +833,18 @@ Finished goods delivered by a supplier (`/goods-receipts`, resource
   reverses the entry; any failure releases the claim and restores the stock. An
   article the delivery created **stays, at zero stock** — deleting products is a
   separate feature.
+- **Correct the price** (`POST /goods-receipts/:id/correct-cost`, `goodsReceipts:update` **and** `costs:read`; Hotfix 2026-12-03,
+  `correctReceiptCost`). The supplier's per-piece price was typed wrong — **stock never moves**, and it works whether or not the
+  pieces are sold. Body `{ lines: [{ line, unitCost }], reason }`. The supplier's bill moves by the difference on the pieces
+  **kept** (`quantity − quantityReturned`; what went back was credited at the old price against the old bill, so those cancel).
+  Where the difference goes depends on where the pieces are now (`onShelf = min(kept, max(0, stock))`, the delivery page's own
+  reading): the on-shelf share → **Inventory**, and the size's average cost moves with it; the already-gone share → **Cost of
+  Goods Sold** (their cost was taken at the old price), the size's cost untouched. One entry, dated today, source
+  `goods-receipt` (so Books and Khata can't reverse it), Payables ← the sum; a lowered price is the mirror. Each correction is
+  kept on `receipt.corrections` (`reason`, per-line from → to, `differencePaisa`, `entry`, `by`); the lines' `unitCostPaisa` and
+  `totalCostPaisa` carry the latest, so a later send-back credits at the corrected price. Refused: an undone delivery, one whose
+  bill was reversed in Books, a line not on it, nothing changed, a locked week. Same order of writes as above (entry first,
+  then the average cost, all undone on failure). The share is approximate when a size is also fed by another delivery.
 - **Stock writes are optimistic** (`changeVariant`): the write only lands if the
   size's stock and cost are still what was read, and `totalStock` is moved in
   the same write. The receipt itself has `optimisticConcurrency`, so two

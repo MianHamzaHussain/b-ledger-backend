@@ -8,6 +8,7 @@ import { postEntry, reverseEntry } from './ledger.js';
 import { weightedAverageCost } from './inventory.js';
 import { fromPaisa, toPaisa } from './money.js';
 import { JOURNAL_SOURCES } from './constants.js';
+import JournalEntry from '../models/JournalEntry.js';
 
 /**
  * Finished goods bought from a supplier — the one place stock, cost and the
@@ -462,5 +463,150 @@ export const undoReceipt = async ({ receipt, userId }) => {
 
   receipt.status = 'reversed';
   receipt.updatedBy = userId;
+  return receipt;
+};
+
+/**
+ * Correct the price per piece the supplier billed on some lines. Stock never moves — the pieces are here, or already sold. The
+ * supplier's bill moves by the difference on the pieces we KEPT (what went back was credited at the old price against the old
+ * bill, so those cancel). Where the difference goes depends on where those pieces are now:
+ *
+ *   still on the shelf  → Inventory, and the size's average cost moves with it
+ *   already gone (sold) → Cost of Goods Sold: their cost was taken at the old price, so the difference is booked now
+ *
+ * Paid up front, in the same entry: Payables [supplier] ← the sum. A price lowered gives the mirror image. The pieces that
+ * are "gone" are `kept − min(kept, stock)`, the same reading the delivery page uses for "on shelf" — approximate when a size is
+ * also fed by another delivery, as a send-back is. `items` are `{ lineId, unitCostPaisa }`.
+ */
+export const correctReceiptCost = async ({ receipt, items, reason, userId }) => {
+  if (receipt.status !== 'received') {
+    throw new ErrorResponse('This delivery was undone — there is no price to correct', 400);
+  }
+  if (await JournalEntry.exists({ reversalOf: receipt.receiveEntry })) {
+    throw new ErrorResponse(
+      'This delivery’s bill was reversed in Books — an admin must put it back first',
+      400
+    );
+  }
+
+  // Validate every line before anything is written.
+  const plan = [];
+  for (const item of items) {
+    const line = receipt.lines.id(item.lineId);
+    if (!line) throw new ErrorResponse('That line is not on this delivery', 400);
+    if (item.unitCostPaisa === line.unitCostPaisa) continue;
+    const kept = line.quantity - line.quantityReturned;
+    const product = await Product.findOne(
+      { _id: line.product, 'variants._id': line.variantId },
+      { 'variants.$': 1 }
+    ).lean();
+    const stock = product?.variants?.[0]?.stock ?? 0;
+    const onShelf = Math.min(kept, Math.max(0, stock));
+    const deltaPaisa = item.unitCostPaisa - line.unitCostPaisa;
+    plan.push({
+      line,
+      kept,
+      onShelf,
+      deltaPaisa,
+      newUnitPaisa: item.unitCostPaisa,
+      shelfPaisa: deltaPaisa * onShelf,
+      gonePaisa: deltaPaisa * (kept - onShelf)
+    });
+  }
+  const moving = plan.filter(p => p.kept > 0);
+  if (moving.length === 0) {
+    throw new ErrorResponse(
+      'Nothing to change — those prices are already what is on the delivery',
+      400
+    );
+  }
+
+  const shelfPaisa = moving.reduce((sum, p) => sum + p.shelfPaisa, 0);
+  const gonePaisa = moving.reduce((sum, p) => sum + p.gonePaisa, 0);
+  const differencePaisa = shelfPaisa + gonePaisa;
+
+  // The books first, so a locked week refuses before anything changes.
+  await ensureChart(receipt.business);
+  const supplier = receipt.party;
+  const what = `Price corrected — delivery #${receipt.receiptNumber} — ${reason}`;
+  const side = (paisa, account, extra = {}) =>
+    paisa === 0
+      ? []
+      : [
+          {
+            account,
+            label: what,
+            ...extra,
+            ...(paisa > 0 ? { debitPaisa: paisa } : { creditPaisa: -paisa })
+          }
+        ];
+  const entry = await postEntry({
+    business: receipt.business,
+    memo: what,
+    source: source(receipt),
+    lines: [
+      ...side(shelfPaisa, (await accountByCode(receipt.business, CODES.INVENTORY))._id),
+      ...side(gonePaisa, (await accountByCode(receipt.business, CODES.COGS))._id),
+      // What we owe moves the other way from the sum of the two.
+      ...side(
+        -differencePaisa,
+        (await accountByCode(receipt.business, CODES.ACCOUNTS_PAYABLE))._id,
+        { party: supplier }
+      )
+    ],
+    userId
+  });
+
+  // Then the average cost of what is still on the shelf.
+  const applied = [];
+  const undo = async () => {
+    for (const { line, before } of applied) {
+      await Product.updateOne(
+        { _id: line.product, 'variants._id': line.variantId },
+        { $set: { 'variants.$.costPrice': before.costPrice } }
+      );
+    }
+    await reverseEntry(entry._id, { userId, memo: `Undo — ${what}` });
+  };
+  try {
+    for (const { line, onShelf, deltaPaisa } of moving) {
+      if (onShelf === 0) continue;
+      const { before } = await changeVariant(line.product, line.variantId, variant => {
+        const held = Math.min(onShelf, Math.max(0, variant.stock));
+        if (held === 0) return { qty: 0, costPrice: variant.costPrice };
+        const movedPaisa = Math.round((deltaPaisa * held) / variant.stock);
+        return {
+          qty: 0,
+          costPrice: fromPaisa(Math.max(0, toPaisa(variant.costPrice) + movedPaisa))
+        };
+      });
+      applied.push({ line, before });
+    }
+  } catch (err) {
+    await undo();
+    throw err;
+  }
+
+  const fromTo = moving.map(p => ({
+    line: p.line._id,
+    fromPaisa: p.line.unitCostPaisa,
+    toPaisa: p.newUnitPaisa
+  }));
+  for (const p of moving) p.line.unitCostPaisa = p.newUnitPaisa;
+  receipt.totalCostPaisa += differencePaisa;
+  receipt.corrections.push({
+    reason,
+    lines: fromTo,
+    differencePaisa,
+    entry: entry._id,
+    by: userId
+  });
+  receipt.updatedBy = userId;
+  try {
+    await receipt.save();
+  } catch (err) {
+    await undo();
+    throw err;
+  }
   return receipt;
 };
