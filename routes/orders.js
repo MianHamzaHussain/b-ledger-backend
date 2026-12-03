@@ -41,6 +41,7 @@ import {
 } from '../schemas/orders.js';
 import Order from '../models/Order.js';
 import { hideVoided } from '../middlewares/hideVoided.js';
+import { logAccess } from '../middlewares/logAccess.js';
 import { ORDER_LIST_FIELDS, ORDER_SEARCH_FIELDS } from '../utils/orderListFields.js';
 import {
   getOrders,
@@ -218,6 +219,7 @@ router.post(
   airwayBillLimiter,
   restrictBusinessToScope(),
   validate(orderAirwayBillsSchema),
+  logAccess('airway-bills'),
   printAirwayBills
 );
 
@@ -357,7 +359,13 @@ router.post(
  *       400: { description: The order was not booked through a courier service }
  *       502: { description: The courier refused or could not be reached }
  */
-router.get('/:id/airway-bill', can('orders', 'read'), loadScoped(Order), getAirwayBill);
+router.get(
+  '/:id/airway-bill',
+  can('orders', 'read'),
+  loadScoped(Order),
+  logAccess('airway-bill'),
+  getAirwayBill
+);
 
 /**
  * @swagger
@@ -426,7 +434,13 @@ router.get('/:id/courier-parcels', can('orders', 'read'), loadScoped(Order), get
  *       200: { description: "{ contents, remarks, phone, city, amount, pieces, pickup, problems[] }" }
  *       400: { description: The courier is not connected }
  */
-router.get('/:id/parcel-preview', can('orders', 'update'), loadScoped(Order), getParcelPreview);
+router.get(
+  '/:id/parcel-preview',
+  can('orders', 'update'),
+  loadScoped(Order),
+  logAccess('parcel-preview'),
+  getParcelPreview
+);
 
 router.post('/:id/courier-cancel', can('orders', 'update'), loadScoped(Order), cancelCourierParcel);
 
@@ -488,6 +502,7 @@ router
     // come from the detail-by-id endpoint. Search still matches name/phone/
     // tracking — that is the query filter, independent of the projection.
     advancedResults(Order, null, ORDER_SEARCH_FIELDS, ORDER_LIST_FIELDS),
+    logAccess('order-list'),
     getOrders
   )
   .post(
@@ -524,7 +539,7 @@ router
  */
 router
   .route('/:id')
-  .get(can('orders', 'read'), loadScoped(Order), getOrder)
+  .get(can('orders', 'read'), loadScoped(Order), logAccess('order'), getOrder)
   .put(can('orders', 'update'), loadScoped(Order), validate(orderUpdateSchema), updateOrder);
 
 /**

@@ -263,3 +263,21 @@ export const MATERIAL_UNITS = [
  */
 export const LOGO_MAX_BYTES = 150 * 1024;
 export const LOGO_MAX_CHARS = Math.ceil((LOGO_MAX_BYTES * 4) / 3) + 64;
+
+/**
+ * What `AccessLog` records a person opening (`middlewares/logAccess.js`) — every place customers' personal data is shown or
+ * leaves the app: an order or customer, a list of them, a customer's history, the suggestions on the order form, an export,
+ * and the courier slips (they carry name, phone and address).
+ */
+export const ACCESS_KINDS = [
+  'order',
+  'order-list',
+  'customer',
+  'customer-list',
+  'customer-history',
+  'customer-suggest',
+  'customer-export',
+  'airway-bill',
+  'airway-bills',
+  'parcel-preview'
+];

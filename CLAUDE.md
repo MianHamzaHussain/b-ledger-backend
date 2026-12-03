@@ -167,6 +167,7 @@ const ThingSchema = new mongoose.Schema(
 | `FixedAsset`      | One thing bought to keep and use (a light stand): `name`, `costPaisa`, `boughtOn`, the `purchaseEntry` that bought it, this item's share of depreciation, `status` (`in-use` / `sold` / `thrown-away`) and its `sale` (price, where it came in, the entry, the gain or loss). Lets a sale book the gain/loss itself (§10.13)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `PeriodLock`      | Freezes entries dated on/before a cutoff so reported history can't change after the fact                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `Notification`    | In-app notification (new order, order paid, low stock) — drives the header bell                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `AccessLog`       | One time a person opened customers' personal data (who, kind, business, record, IP, when) — never the data itself. Kept 365 days (TTL), Admin-only, untouched by a reset (§10.17)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 
 ---
 
@@ -1550,6 +1551,28 @@ goods-received send-back limit, stitching, consignments, the order form's shortf
   never touches `stock`, zeroes a hold nothing is behind, and reports `still off` if an order was taken while it ran. Without it the
   app is still correct; only "on the shelf" reads low by the old open orders until they dispatch.
 - The Stock list carries `totalReserved`; the detail carries `reserved` per size. Neither is a cost, so `hideCosts` is untouched.
+
+### 10.17 Privacy and security for Shopify's protected customer data (Round 21)
+
+Shopify asks every app that reads customers' names, phones and addresses sixteen questions. These are the answers the code keeps true:
+
+- **Access log** (`models/AccessLog.js`, `middlewares/logAccess.js`). Every route that hands out customers' personal data ends with
+  `logAccess(kind)` (`ACCESS_KINDS` in `utils/constants.js`): the order and customer lists and detail pages, the customer history,
+  suggestions and CSV export, the single and batch airway bills, the parcel preview. It writes **after** the reply has gone and only
+  for a reply below 400, so it never slows a screen and a refused request is not a look. A row is who, kind, business (from the
+  loaded record, else `?business=` / body), the record id, the IP and the time — **never the customer's details**. A TTL index removes
+  rows after `ACCESS_LOG_DAYS` (365). **A new route that returns customer data must add `logAccess`.** Read with
+  `GET /system/access-log?business=&user=&ref=&from=&to=&page=&limit=` (**Admin only**, `requireAdmin`; `validateQuery`), newest
+  first. A business reset never deletes it (`resetFilter` returns null for `AccessLog`). There is no screen for it yet.
+- **Passwords** (`utils/passwordRule.js`, mirrored in `frontend/src/lib/passwordRule.ts` — change both). A **new** password (reset,
+  set, change, seeder) must be at least 12 characters, use more than two different characters, not be in the common list, and not
+  contain the person's email name (4+ letters), the last 7 digits of their phone, or be their first name with only digits and
+  symbols around it. The Zod schemas check what needs no user; the controllers check the rest. The model's `minlength: 8` stays, so
+  existing passwords keep working until they are changed. bcrypt cost 12.
+- **Incident response**: `ops/INCIDENT_RESPONSE.md` (contain, assess, notify affected merchants within 72 hours, recover, learn).
+  The public pages `/privacy` and `/terms` (frontend `features/legal`, facts in `src/config/legal.ts`) promise the same.
+- **Not code, still the owner's:** whether the VPS disk is encrypted at rest (ask the host); the contact mailbox and provider names
+  in `config/legal.ts`; deleting a merchant's data on request is a manual operation today.
 
 ### 10.12 TCS (2026-10-29) — built from the guide, not yet proven live
 

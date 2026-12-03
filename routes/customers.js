@@ -5,6 +5,7 @@ import { can, loadScoped, restrictBusinessToScope } from '../middlewares/permiss
 import advancedResults from '../middlewares/advancedResults.js';
 import { validate } from '../middlewares/validate.js';
 import Customer from '../models/Customer.js';
+import { logAccess } from '../middlewares/logAccess.js';
 import {
   customerCreateSchema,
   customerImportSchema,
@@ -54,7 +55,12 @@ const exportLimiter = rateLimit({
  */
 router
   .route('/')
-  .get(can('customers', 'read'), advancedResults(Customer, null, ['name', 'phone']), getCustomers)
+  .get(
+    can('customers', 'read'),
+    advancedResults(Customer, null, ['name', 'phone']),
+    logAccess('customer-list'),
+    getCustomers
+  )
   .post(
     can('customers', 'create'),
     restrictBusinessToScope(),
@@ -115,7 +121,13 @@ router.post(
  *       404: { description: Outside your assigned businesses }
  *       429: { description: Too many exports }
  */
-router.get('/export', can('customers', 'read'), exportLimiter, exportCustomers);
+router.get(
+  '/export',
+  can('customers', 'read'),
+  exportLimiter,
+  logAccess('customer-export'),
+  exportCustomers
+);
 
 /**
  * @swagger
@@ -134,7 +146,7 @@ router.get('/export', can('customers', 'read'), exportLimiter, exportCustomers);
  *       404: { description: Business outside your scope }
  */
 // Gated by `orders:create` (people who take orders need it without Customers access); literal before /:id.
-router.get('/suggest', can('orders', 'create'), suggestCustomers);
+router.get('/suggest', can('orders', 'create'), logAccess('customer-suggest'), suggestCustomers);
 
 /**
  * @swagger
@@ -169,7 +181,13 @@ router.get('/suggest', can('orders', 'create'), suggestCustomers);
  *       200: { description: "{ customer, stats, orders } with pagination" }
  *       404: { description: Not found, or outside your scope }
  */
-router.get('/:id/history', can('customers', 'read'), loadScoped(Customer), getCustomerHistory);
+router.get(
+  '/:id/history',
+  can('customers', 'read'),
+  loadScoped(Customer),
+  logAccess('customer-history'),
+  getCustomerHistory
+);
 
 /**
  * @swagger
@@ -203,7 +221,7 @@ router.put(
 
 router
   .route('/:id')
-  .get(can('customers', 'read'), loadScoped(Customer), getCustomer)
+  .get(can('customers', 'read'), loadScoped(Customer), logAccess('customer'), getCustomer)
   .put(
     can('customers', 'update'),
     loadScoped(Customer),

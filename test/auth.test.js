@@ -164,6 +164,40 @@ test('a password reset also signs out every device', async () => {
   assert.equal(await rotateRefreshToken(stolen.token), null);
 });
 
+test('a new password may not be common or the person’s phone number; the old password still works until then', async () => {
+  const user = await makeUser();
+  const messages = [];
+  for (const newPassword of ['password1234', 'my-1234567-pass']) {
+    messages.push(
+      await runController(updatePassword, {
+        user: { id: user._id },
+        body: { currentPassword: 'password1', newPassword }
+      }).then(
+        () => null,
+        err => err.message
+      )
+    );
+  }
+  assert.match(messages[0], /too common/);
+  assert.match(messages[1], /phone/);
+  // Refused before anything changed: the old (8-character) password still signs in.
+  const again = await User.findById(user._id).select('+password');
+  assert.equal(await again.matchPassword('password1'), true);
+});
+
+test('a reset link refuses a password that is the person’s phone number', async () => {
+  const user = await makeUser();
+  const resetToken = user.getResetPasswordToken();
+  await user.save({ validateBeforeSave: false });
+  await assert.rejects(
+    runController(resetPassword, {
+      params: { resettoken: resetToken },
+      body: { password: '03001234567-ok' }
+    }),
+    /phone/
+  );
+});
+
 test('a signed-out device can not open the live socket with its old access token', async () => {
   const user = await makeUser();
   const token = user.getSignedJwtToken();

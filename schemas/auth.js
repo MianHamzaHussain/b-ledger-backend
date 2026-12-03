@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { passwordProblem } from '../utils/passwordRule.js';
 
 // Login accepts either an email or a phone as the identifier, plus a password.
 export const loginSchema = z
@@ -16,9 +17,15 @@ export const forgotPasswordSchema = z.object({
   email: z.string().trim().min(1, 'Email is required')
 });
 
-// Mirrors the model's 8-char minimum (§8 — client and server enforce the same).
+// A NEW password meets `utils/passwordRule.js` (12 characters, not common); the controller adds the checks that need
+// the person (not their email, phone or name). Older passwords keep working until they change.
+const newPassword = z.string().superRefine((value, ctx) => {
+  const problem = passwordProblem(value);
+  if (problem) ctx.addIssue({ code: 'custom', message: problem });
+});
+
 export const resetPasswordSchema = z.object({
-  password: z.string().min(8, 'Password must be at least 8 characters')
+  password: newPassword
 });
 
 // Self-service profile edit — only name/phone are user-editable (the controller
@@ -30,5 +37,5 @@ export const updateDetailsSchema = z.object({
 
 export const updatePasswordSchema = z.object({
   currentPassword: z.string().min(1, 'Current password is required'),
-  newPassword: z.string().min(8, 'New password must be at least 8 characters')
+  newPassword
 });
