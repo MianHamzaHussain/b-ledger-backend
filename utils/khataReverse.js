@@ -19,6 +19,32 @@ export const KHATA_REVERSIBLE = new Set([
   JOURNAL_SOURCES.OPENING
 ]);
 
+/**
+ * What Books (the journal) may reverse: only entries no record owns, or whose undo is handled right there. An allow-list, so a
+ * new kind of entry is refused until someone decides it is safe (default-deny). Everything else is undone on its record —
+ * reversing a goods receipt's bill, an order's sale or a batch from here leaves the stock and the books out of step.
+ * Includes the year-end close: there is no other way to undo one.
+ */
+export const BOOKS_REVERSIBLE = new Set([
+  JOURNAL_SOURCES.MANUAL,
+  JOURNAL_SOURCES.CAPITAL,
+  JOURNAL_SOURCES.EXPENSE,
+  JOURNAL_SOURCES.PAYMENT,
+  JOURNAL_SOURCES.SALARY,
+  JOURNAL_SOURCES.LOAN,
+  JOURNAL_SOURCES.OPENING,
+  JOURNAL_SOURCES.TRANSFER,
+  JOURNAL_SOURCES.DEPRECIATION,
+  JOURNAL_SOURCES.ASSET,
+  JOURNAL_SOURCES.ASSET_SALE,
+  JOURNAL_SOURCES.COURIER_INVOICE,
+  JOURNAL_SOURCES.COURIER_RECEIPT,
+  JOURNAL_SOURCES.CLOSING
+]);
+
+/** An entry written before sources existed has none — it was a manual one. */
+export const canReverseInBooks = kind => BOOKS_REVERSIBLE.has(kind ?? JOURNAL_SOURCES.MANUAL);
+
 /** Where to undo an entry that can't be reversed from Khata. */
 export const reverseMessage = kind => {
   switch (kind) {

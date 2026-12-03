@@ -767,6 +767,13 @@ Khata itself creates is reversible here: sources `payment`, `expense`,
   step with the books.
 - A reversal can't be reversed, and an entry can't be reversed twice. The
   original stays in the history.
+- **Books (the journal) is an allow-list too** (`BOOKS_REVERSIBLE`, `canReverseInBooks`; Hotfix 2026-12-03).
+  `POST /finance/journal/:id/reverse` reverses only entries no record owns — `manual`, `capital`, `expense`, `payment`,
+  `salary`, `loan`, `opening`, `transfer`, `depreciation`, `asset`, `asset-sale`, `courier-invoice`, `courier-receipt` and
+  `closing` (the year-end close has no other undo) — and refuses the rest with where to undo them (`reverseMessage`), so a
+  goods receipt's bill, an order's sale, a batch or a reseller handover can no longer be reversed from here and leave the
+  stock and the books out of step (receipt #0025). A new source kind is refused until it is added deliberately. The journal
+  list gives each row `canReverse` and `reverseHint` (null for a reversal and for one already reversed).
 - **Credit customer payment:** reversing takes it back off their counter sales,
   newest first (`unallocateCustomerPayment`), marking a sale unpaid again once
   it is no longer covered.

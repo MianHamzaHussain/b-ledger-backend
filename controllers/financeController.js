@@ -40,6 +40,7 @@ import {
 } from '../utils/reports.js';
 import { toPaisa, fromPaisa } from '../utils/money.js';
 import { ACCOUNT_TYPES, JOURNAL_SOURCES, PARTY_TYPES } from '../utils/constants.js';
+import { canReverseInBooks, reverseMessage } from '../utils/khataReverse.js';
 import { parseBusinessDate, endOfPakistanDay, pakistanDay } from '../utils/pakistanDay.js';
 import { userCan } from '../utils/permissions.js';
 import {
@@ -717,11 +718,23 @@ export const getJournal = asyncHandler(async (req, res, next) => {
     .lean();
   const reversed = new Set(reversals.map(r => String(r.reversalOf)));
 
-  const data = entries.map(e => ({
-    ...e,
-    isReversal: Boolean(e.reversalOf),
-    reversed: reversed.has(String(e._id))
-  }));
+  const data = entries.map(e => {
+    const isReversal = Boolean(e.reversalOf);
+    const isReversed = reversed.has(String(e._id));
+    const canReverse = canReverseInBooks(e.source?.kind) && !isReversal && !isReversed;
+    return {
+      ...e,
+      isReversal,
+      reversed: isReversed,
+      // Books reverses only what no record owns; the rest says where to undo it. A reversal row, or one already
+      // reversed, needs no hint.
+      canReverse,
+      reverseHint:
+        !isReversal && !isReversed && !canReverseInBooks(e.source?.kind)
+          ? reverseMessage(e.source?.kind)
+          : null
+    };
+  });
 
   res.status(200).json({
     success: true,
@@ -761,6 +774,12 @@ export const reverseJournalEntry = asyncHandler(async (req, res, next) => {
   // Material stock moves with its entries — undone on the material, not here.
   if (entry.source?.kind === JOURNAL_SOURCES.MATERIAL) {
     return next(new ErrorResponse('Undo this on the material instead', 400));
+  }
+
+  // Anything else that belongs to a record (a goods receipt, an order's sale, a batch, a reseller handover…) is undone on that
+  // record — here it would leave the stock and the books out of step.
+  if (!canReverseInBooks(entry.source?.kind)) {
+    return next(new ErrorResponse(reverseMessage(entry.source?.kind), 400));
   }
 
   // An asset's sale is undone on the asset; a sold asset's purchase can not be reversed under it.
