@@ -93,6 +93,7 @@ import {
   applyExchangeKeep,
   exchangeKeep,
   keepLeftoverCredit,
+  releaseLeftoverCredit,
   settleCourierCosts,
   undoExchangeCosts,
   waiveExchangeCosts
@@ -686,6 +687,10 @@ export const updateOrder = asyncHandler(async (req, res, next) => {
   res.status(200).json({ success: true, data: order });
 });
 
+/** What the old order's credit leaves above the new price, when the person chose to keep it (a swap that is not free). */
+const leftoverToKeep = (body, creditPaisa, totalPaisa) =>
+  body.keepLeftover && body.isSwap && !body.freeCourier ? Math.max(0, creditPaisa - totalPaisa) : 0;
+
 /** Book the pickup charge now, when the courier's bill is already known. */
 const bookReturnCharge = async (order, returnCharge, userId) => {
   if (returnCharge == null) return;
@@ -700,10 +705,6 @@ const bookReturnCharge = async (order, returnCharge, userId) => {
  * Stock is reserved first, then `beforeCreate` runs (a swap turns the sale into
  * credit there); if anything fails the stock is given back and that step undone.
  */
-/** What the old order's credit leaves above the new price, when the person chose to keep it (a swap that is not free). */
-const leftoverToKeep = (body, creditPaisa, totalPaisa) =>
-  body.keepLeftover && body.isSwap && !body.freeCourier ? Math.max(0, creditPaisa - totalPaisa) : 0;
-
 const makeReplacement = async (original, body, userId, beforeCreate, { partial = false } = {}) => {
   const { items = [], customWork = [], courier } = body;
   const business = original.business;
@@ -1407,6 +1408,7 @@ export const updateOrderStatus = asyncHandler(async (req, res, next) => {
   if (status === ORDER_STATUS.CANCELLED || status === ORDER_STATUS.RETURNED) {
     // An exchange's replacement that never arrives: its costs were fixed assuming it would.
     await undoExchangeCosts(order, req.user.id);
+    await releaseLeftoverCredit(order, req.user.id);
     if (scratchLines(order).length) {
       await putScratchInStock(order, req.body.scratchPieces, req.user.id);
     } else if (!order.customCostWriteOff) {

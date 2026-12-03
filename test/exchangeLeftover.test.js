@@ -13,8 +13,8 @@ import {
 } from './helpers/exchange.js';
 import Order from '../models/Order.js';
 import { CODES } from '../utils/chartOfAccounts.js';
-import { getExchangeQuote, getRefundQuote } from '../controllers/orderController.js';
-import { orderSwapSchema } from '../schemas/orders.js';
+import { createOrder, getExchangeQuote, getRefundQuote } from '../controllers/orderController.js';
+import { orderCreateSchema, orderSwapSchema } from '../schemas/orders.js';
 
 /**
  * A swap whose old order left more than the new item costs (order #0751: the old order held 15,200, the new item is 15,000
@@ -178,4 +178,40 @@ test('the order saved as Order keeps no leftover row when the choice was not mad
     saved.customerMoney.some(m => m.accountName === 'Leftover credit kept by the shop'),
     false
   );
+});
+
+test('a kept leftover is given back on cancel even when no delivery charge was kept (the old parcel’s charge unknown)', async () => {
+  const ctx = await setup();
+  const created = await runHandler(createOrder, {
+    body: orderCreateSchema.parse({
+      business: String(ctx.biz._id),
+      customerName: 'Afshan Kalim',
+      contactNumber: '03001112222',
+      items: [item(ctx, 'M', 16000)]
+    })
+  });
+  let original = await Order.findById(created.body.data._id);
+  original = await setStatus(original, {
+    status: 'dispatched',
+    courier: String(ctx.courier._id),
+    trackingId: 'TRK-UNKNOWN'
+  });
+  // Delivered with no delivery charge recorded: the usual estimate is 0, so nothing else is kept back.
+  original = await setStatus(original, { status: 'delivered' });
+  const replacement = await swap(ctx, original, {
+    items: [item(ctx, 'S', 15800)],
+    keepLeftover: true
+  });
+  assert.equal(replacement.customerMoney.filter(m => m.kind === 'kept').length, 1);
+  assert.equal(await bal(ctx, CODES.DELIVERY_INCOME), -20000);
+
+  const cancelled = await setStatus(replacement, { status: 'cancelled' });
+  assert.equal(
+    await bal(ctx, CODES.DELIVERY_INCOME),
+    0,
+    'the 200 is not kept for a parcel that did not go'
+  );
+  assert.equal(cancelled.customerMoney.filter(m => m.kind === 'kept').length, 0);
+  assert.equal(cancelled.refundDuePaisa, 1600000, 'the customer is owed everything they paid');
+  await everyEntryBalances(ctx);
 });

@@ -208,7 +208,12 @@ export const returnGoods = asyncHandler(async (req, res) => {
  * @desc   Undo a delivery nothing has happened to (nothing sent back or sold)
  * @route  POST /api/v1/goods-receipts/:id/undo  (goodsReceipts:update — scoped)
  */
-export const undoGoodsReceipt = asyncHandler(async (req, res) => {
+export const undoGoodsReceipt = asyncHandler(async (req, res, next) => {
+  // Deleting reverses only the original bill: a price correction's entry would be left behind, owed to the supplier for
+  // goods no longer on the books. Sending every piece back undoes it cleanly (credited at the corrected price).
+  if (req.resource.corrections?.length) {
+    return next(new ErrorResponse('Its price was corrected — send the pieces back instead', 400));
+  }
   const receipt = await undoReceipt({ receipt: req.resource, userId: req.user.id });
   res.status(200).json({ success: true, data: await withStock(receipt) });
 });

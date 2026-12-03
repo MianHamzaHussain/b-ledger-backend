@@ -578,6 +578,22 @@ export const keepLeftoverCredit = async (replacement, { leftoverPaisa, fromNumbe
 };
 
 /**
+ * A replacement that never reached the customer gives back a leftover the shop kept. `undoExchangeCosts` already does it when
+ * a delivery charge was kept too; this covers the case where nothing else was (the usual charge with no known estimate), so
+ * the customer's leftover is never kept for a parcel that did not go.
+ */
+export const releaseLeftoverCredit = async (order, userId) => {
+  const rows = order.customerMoney.filter(
+    m => m.kind === 'kept' && m.accountName === LEFTOVER_KEPT_LABEL && m.entry
+  );
+  for (const id of new Set(rows.map(m => String(m.entry)))) {
+    // eslint-disable-next-line no-await-in-loop
+    await reverseEntry(id, { userId, memo: 'Exchange not completed — leftover credit released' });
+  }
+  if (rows.length) order.customerMoney = order.customerMoney.filter(m => !rows.includes(m));
+};
+
+/**
  * The shop pays the courier for this exchange ("free delivery", a reason given): the replacement's costs are waived up
  * front, so no payout is ever reduced by them. Unlike an admin's waiver at payout, this is a choice made when the
  * exchange is made, by whoever makes it, and is logged on the order.

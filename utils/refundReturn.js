@@ -45,12 +45,6 @@ const assertRefundable = order => {
 };
 
 /**
- * What a refund would pay back and why: everything the customer paid, less the courier's costs for the parcels
- * (utils/courierCosts.js) — the delivery charge and the COD tax, and the pickup when WE booked it on our courier.
- * `isFinal` is false until PostEx has billed every parcel; the payout waits for it (or an admin pays early).
- * Once settled the lines are the ones that were kept back.
- */
-/**
  * How an exchange's agreed (or usual) delivery charge was met, for the order screen — only for a replacement whose charge was
  * booked at creation (`courierCosts.exchange`); anything older, and every refund, gets null and reads as before. What the
  * customer's old order left over (its credit above this order's price) counts toward the charge first; the rest they pay
@@ -80,6 +74,12 @@ const exchangeChargeOf = (order, costs) => {
   };
 };
 
+/**
+ * What a refund would pay back and why: everything the customer paid, less the courier's costs for the parcels
+ * (utils/courierCosts.js) — the delivery charge and the COD tax, and the pickup when WE booked it on our courier.
+ * `isFinal` is false until PostEx has billed every parcel; the payout waits for it (or an admin pays early).
+ * Once settled the lines are the ones that were kept back.
+ */
 export const refundQuote = async (order, { returnBy } = {}) => {
   const isReplacement = Boolean(order.exchangeOf);
   const settled = order.courierCosts?.settledAt;

@@ -21,7 +21,8 @@ import { can } from '../middlewares/permissions.js';
 import {
   createGoodsReceipt,
   correctGoodsCost,
-  returnGoods
+  returnGoods,
+  undoGoodsReceipt
 } from '../controllers/goodsReceiptController.js';
 import { createOrder, updateOrderStatus } from '../controllers/orderController.js';
 import {
@@ -278,4 +279,26 @@ test('without See costs the route refuses: the permission gate says no', async (
     ),
     /permission/i
   );
+});
+
+test('a corrected delivery can not be deleted — its correction would be left owed; sending everything back clears it', async () => {
+  const ctx = await setup();
+  const receipt = await receive(ctx, 2, 1000);
+  await correct(ctx, await fresh(receipt), 1200);
+  await assert.rejects(
+    runHandler(undoGoodsReceipt, { user: admin, resource: await fresh(receipt) }),
+    /price was corrected/
+  );
+  assert.equal(await owed(ctx), -rupees(2400), 'nothing changed');
+  assert.equal((await variantOf(ctx)).stock, 2);
+
+  await runHandler(returnGoods, {
+    user: admin,
+    resource: await fresh(receipt),
+    body: goodsReceiptReturnSchema.parse({
+      lines: [{ lineId: String(receipt.lines[0]._id), quantity: 2 }]
+    })
+  });
+  assert.equal(await owed(ctx), 0, 'both pieces went back at the corrected price');
+  assert.equal(await ctx.bal(CODES.INVENTORY), 0);
 });

@@ -632,7 +632,8 @@ charged again (owner's rule, 2026-11-26; before it, both parcels were charged).
     chooses: **`keepLeftover`** (swap body; quote `?keepLeftover=true`; refused with a free delivery, ignored when nothing is left) works
     the charge out against the price alone (the customer sends the full 700) and `keepLeftoverCredit` posts Dr Advances / Cr Delivery
     charged to customers (4200) for the leftover, as a `kept` row "Leftover credit kept by the shop" — so the order holds exactly its
-    total, nothing is owed back, and `undoExchangeCosts` releases it with the delivery charge on a cancel. The exchange quote reports
+    total, nothing is owed back, and a cancel or return gives it back (`undoExchangeCosts` with the delivery charge, or
+    `releaseLeftoverCredit` when nothing else was kept). The exchange quote reports
     `leftover` and `keepsLeftover`. **`GET /orders/:id/refund-quote`** adds `exchangeCharge` (`{ charge, agreed, fromCredit, paidDirect,
 leftoverKept }`) for a replacement whose charge was booked at creation, else null — display only, no figure changes.
 - **A waiting exchange's credit is not a refund** (Round 16b). While some items came back for an exchange and no replacement has carried
@@ -852,7 +853,8 @@ Finished goods delivered by a supplier (`/goods-receipts`, resource
   `goods-receipt` (so Books and Khata can't reverse it), Payables ← the sum; a lowered price is the mirror. Each correction is
   kept on `receipt.corrections` (`reason`, per-line from → to, `differencePaisa`, `entry`, `by`); the lines' `unitCostPaisa` and
   `totalCostPaisa` carry the latest, so a later send-back credits at the corrected price. Refused: an undone delivery, one whose
-  bill was reversed in Books, a line not on it, nothing changed, a locked week. Same order of writes as above (entry first,
+  bill was reversed in Books, a line not on it, nothing changed, a locked week. A corrected delivery can no longer be **deleted** (undo
+  reverses only the original bill and would leave the correction owed) — send the pieces back instead. Same order of writes as above (entry first,
   then the average cost, all undone on failure). The share is approximate when a size is also fed by another delivery.
 - **Stock writes are optimistic** (`changeVariant`): the write only lands if the
   size's stock and cost are still what was read, and `totalStock` is moved in
