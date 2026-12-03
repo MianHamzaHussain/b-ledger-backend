@@ -24,13 +24,19 @@ test('login accepts email+password and phone+password, rejects neither', () => {
   assert.equal(loginSchema.safeParse({ email: 'a@b.pk' }).success, false); // no password
 });
 
-test('updatePassword enforces the 8-char minimum on the new password', () => {
+test('updatePassword enforces the 12-character rule on the new password', () => {
   assert.equal(
-    updatePasswordSchema.safeParse({ currentPassword: 'x', newPassword: 'short' }).success,
+    updatePasswordSchema.safeParse({ currentPassword: 'x', newPassword: 'eleven-char' }).success,
     false
   );
   assert.equal(
-    updatePasswordSchema.safeParse({ currentPassword: 'x', newPassword: 'longenough' }).success,
+    updatePasswordSchema.safeParse({ currentPassword: 'x', newPassword: 'password1234' }).success,
+    false,
+    'a common password is refused even at twelve characters'
+  );
+  assert.equal(
+    updatePasswordSchema.safeParse({ currentPassword: 'x', newPassword: 'lawn-suit-blue-7' })
+      .success,
     true
   );
 });

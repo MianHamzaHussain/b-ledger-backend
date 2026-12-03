@@ -25,6 +25,7 @@ import {
   revokeSession,
   revokeOtherSessions
 } from '../utils/sessions.js';
+import { passwordProblem } from '../utils/passwordRule.js';
 
 /**
  * Issues the short-lived access token in the body AND a long-lived refresh token
@@ -157,6 +158,8 @@ export const updatePassword = asyncHandler(async (req, res, next) => {
     '+password +mustChangePassword +tokenVersion'
   );
 
+  const weak = passwordProblem(newPassword, user);
+  if (weak) return next(new ErrorResponse(weak, 400));
   if (!(await user.matchPassword(currentPassword))) {
     return next(new ErrorResponse('Password is incorrect', 401));
   }
@@ -239,6 +242,8 @@ export const resetPassword = asyncHandler(async (req, res, next) => {
     return next(new ErrorResponse('Invalid or expired token', 400));
   }
 
+  const weak = passwordProblem(req.body.password, user);
+  if (weak) return next(new ErrorResponse(weak, 400));
   user.password = req.body.password;
   user.resetPasswordToken = undefined;
   user.resetPasswordExpire = undefined;

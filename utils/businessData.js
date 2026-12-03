@@ -58,6 +58,8 @@ export const labelOf = model => LABELS[model.modelName] || model.modelName;
  */
 export const resetFilter = (model, business) => {
   if (model.modelName === 'ShopifyConnection') return null;
+  // Who opened customers' data is an audit trail: a reset must not be a way to erase it. It expires by itself after a year.
+  if (model.modelName === 'AccessLog') return null;
   if (model.modelName === 'Party') return { business, 'integration.provider': { $exists: false } };
   return { business };
 };

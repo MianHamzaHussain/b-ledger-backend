@@ -4,6 +4,7 @@ import Role from './models/Role.js';
 import User from './models/User.js';
 import { ADMIN_ROLE_NAME } from './utils/constants.js';
 import { ensureBusinessOwnerRole } from './utils/presetRoles.js';
+import { passwordProblem } from './utils/passwordRule.js';
 
 /**
  * Seeds the protected Admin role and the first admin user.
@@ -27,8 +28,12 @@ const importData = async () => {
     process.exit(1);
   }
 
-  if (SEED_ADMIN_PASSWORD.length < 8) {
-    console.error('SEED_ADMIN_PASSWORD must be at least 8 characters.');
+  const weak = passwordProblem(SEED_ADMIN_PASSWORD, {
+    email: SEED_ADMIN_EMAIL,
+    phone: process.env.SEED_ADMIN_PHONE
+  });
+  if (weak) {
+    console.error(`SEED_ADMIN_PASSWORD: ${weak}.`);
     process.exit(1);
   }
 

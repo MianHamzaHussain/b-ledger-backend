@@ -4,6 +4,7 @@ import ErrorResponse from '../utils/errorResponse.js';
 import Business from '../models/Business.js';
 import Order from '../models/Order.js';
 import Party from '../models/Party.js';
+import AccessLog from '../models/AccessLog.js';
 import {
   businessModels,
   countBusinessData,
@@ -173,5 +174,36 @@ export const ledgerClear = asyncHandler(async (req, res, next) => {
         after: fromPaisa(b.afterPaisa)
       }))
     }
+  });
+});
+
+/**
+ * @desc   Who opened customers' personal data, newest first: the person, what they opened, the business, when and from
+ *         where. Kept a year (`AccessLog`). Shows ids, never the customers' details — the log is not a copy of the data.
+ * @route  GET /api/v1/system/access-log?business=&user=&ref=&from=&to=&page=&limit=  (Admin only)
+ */
+export const getAccessLog = asyncHandler(async (req, res) => {
+  const { business, user, ref, from, to, page, limit } = req.query;
+  const filter = {
+    ...(business ? { business } : {}),
+    ...(user ? { user } : {}),
+    ...(ref ? { ref } : {}),
+    ...(from || to ? { at: { ...(from ? { $gte: from } : {}), ...(to ? { $lte: to } : {}) } } : {})
+  };
+  const [total, rows] = await Promise.all([
+    AccessLog.countDocuments(filter),
+    AccessLog.find(filter)
+      .sort({ at: -1 })
+      .skip((page - 1) * limit)
+      .limit(limit)
+      .populate('user', 'name')
+      .lean()
+  ]);
+  res.status(200).json({
+    success: true,
+    count: rows.length,
+    total,
+    pagination: page * limit < total ? { next: { page: page + 1, limit } } : {},
+    data: rows
   });
 });
