@@ -602,6 +602,22 @@ router
  *     responses:
  *       200: { description: Order now refunded; pay it with Refund paid }
  */
+/**
+ * @swagger
+ * /orders/{id}/refund-quote:
+ *   get:
+ *     summary: The courier costs kept back from a refund or exchange, and the net payout
+ *     description: >
+ *       `exchangeCharge` is null except on a replacement whose delivery charge was booked at creation; then it is
+ *       `{ charge, agreed, fromCredit, paidDirect }` — how much of the charge the customer's leftover credit covered
+ *       and how much they paid directly or on the COD. Display only.
+ *     tags: [Orders]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: path, name: id, required: true, schema: { type: string } }
+ *     responses:
+ *       200: { description: The quote }
+ */
 router.get('/:id/refund-quote', can('orders', 'read'), loadScoped(Order), getRefundQuote);
 
 /**
@@ -618,6 +634,7 @@ router.get('/:id/refund-quote', can('orders', 'read'), loadScoped(Order), getRef
  *       - { in: query, name: lines, schema: { type: string }, description: "Only some items: <lineId>:<qty>,… — the credit is just their price" }
  *       - { in: query, name: free, schema: { type: boolean }, description: The shop pays the courier (the customer owes only the difference) }
  *       - { in: query, name: charge, schema: { type: number }, description: "The delivery charge agreed with the customer (rupees); not with free" }
+ *       - { in: query, name: keepLeftover, schema: { type: boolean }, description: "Swap only: the shop keeps what the old order's credit leaves above this price (the response's `leftover`) instead of it counting toward the delivery charge" }
  *     responses:
  *       200: { description: "Whether they owe (COD or paid directly) or are owed, the cost lines, the estimate; with an agreed charge also owedBack, costs, extra and shopPays" }
  * /orders/{id}/courier-costs/waive:

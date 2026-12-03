@@ -331,12 +331,21 @@ export const orderSwapSchema = z
     lines: exchangeLines,
     /** Where the customer paid — a money account or partner:<id>. */
     differenceAccount: z.string().min(1).optional(),
+    /**
+     * The old order left more than this one costs, and the shop keeps that leftover (it was the first parcel's delivery
+     * charge, say) instead of letting it count toward this parcel's charge. Ignored when nothing is left over.
+     */
+    keepLeftover: z.boolean().optional(),
     reversalTrackingId,
     note: z.string().trim().max(300, 'Keep the note under 300 characters').optional()
   })
   .refine(...hasSomething)
   .refine(...freeNeedsReason)
-  .refine(...oneDeliveryChoice);
+  .refine(...oneDeliveryChoice)
+  .refine(v => !(v.freeCourier && v.keepLeftover), {
+    message: 'A free delivery has no charge for the leftover to count toward',
+    path: ['keepLeftover']
+  });
 
 export const orderReplacementSchema = z
   .object(replacementOrder)
