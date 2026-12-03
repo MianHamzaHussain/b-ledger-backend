@@ -19,6 +19,8 @@ export const fakeShopify = ({
   accessTtl = 3600,
   codeStatus = 200,
   refreshStatus = 200,
+  // What Shopify answers to the plain shop question: 401 = it no longer accepts the saved token, 503 = it is busy.
+  shopStatus = 200,
   // Runs in the middle of a renewal — to model another request renewing at the same moment.
   onRefresh
 } = {}) => {
@@ -103,7 +105,10 @@ export const fakeShopify = ({
           }
         });
       }
-      if (query.includes('shop {')) return reply({ data: { shop: { name: shopName } } });
+      if (query.includes('shop {')) {
+        if (shopStatus !== 200) return reply({}, shopStatus);
+        return reply({ data: { shop: { name: shopName } } });
+      }
     }
     return reply({}, 404);
   };

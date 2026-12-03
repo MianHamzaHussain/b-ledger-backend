@@ -21,8 +21,6 @@ const OVERLAP_MS = 10 * 60 * 1000;
  */
 const SAFETY_MS = 60 * 60 * 1000;
 /** Setting up the webhook is retried at most this often per store, so a refusal is not hammered. */
-const WEBHOOK_RETRY_MS = 60 * 60 * 1000;
-const webhookTried = new Map();
 
 const status = {
   lastRunAt: null,
@@ -81,7 +79,7 @@ export const actorFor = async connection => {
 };
 
 const running = new Set();
-const withSecrets = id => ShopifyConnection.findById(id).select('+clientSecretEnc +accessTokenEnc');
+const withSecrets = id => ShopifyConnection.findById(id).select('+accessTokenEnc');
 
 /**
  * Ask Shopify for new orders and bring them in. One pass per store at a time (a webhook arriving mid-pass just
@@ -95,7 +93,6 @@ export const syncConnection = async (connectionOrId, { retry = false } = {}) => 
   try {
     const connection = await withSecrets(id);
     if (!connection?.isActive) return tally;
-    await ensureWebhook(connection);
     const startedAt = new Date();
     try {
       const actor = await actorFor(connection);
@@ -156,65 +153,6 @@ export const runShopifySync = async ({ business = null } = {}) => {
   }
   return total;
 };
-
-/**
- * Tell Shopify to ping us when an order is placed. Best effort: if it cannot be set up (no public address, or
- * Shopify refuses) the 10-minute check still brings every order in, only a little later.
- */
-export const registerWebhook = async connection => {
-  const base = process.env.API_PUBLIC_URL;
-  if (!base) return false;
-  try {
-    const data = await graphql(
-      connection,
-      `
-        mutation Hook($topic: WebhookSubscriptionTopic!, $sub: WebhookSubscriptionInput!) {
-          webhookSubscriptionCreate(topic: $topic, webhookSubscription: $sub) {
-            webhookSubscription {
-              id
-            }
-            userErrors {
-              field
-              message
-            }
-          }
-        }
-      `,
-      {
-        topic: 'ORDERS_CREATE',
-        sub: {
-          callbackUrl: `${base.replace(/\/$/, '')}/api/v1/integrations/shopify/webhook`,
-          format: 'JSON'
-        }
-      }
-    );
-    const errors = data.webhookSubscriptionCreate?.userErrors ?? [];
-    // "Already exists" is as good as created.
-    return errors.length === 0 || errors.some(e => /already|taken|exist/i.test(e.message));
-  } catch (err) {
-    logger.warn({ shop: connection.shop, err: err.message }, 'shopify webhook not registered');
-    return false;
-  }
-};
-
-/**
- * Set the webhook up when it is not yet — so adding `API_PUBLIC_URL` later, or a refusal that has since cleared, needs
- * no one to reconnect. Quiet and cheap: nothing happens without a public address, and a failure waits an hour.
- */
-const ensureWebhook = async connection => {
-  // A one-click connection is covered by the app's own webhooks (declared once for every store): nothing to register.
-  if (connection.authType === 'oauth') return;
-  if (connection.webhookActive || !process.env.API_PUBLIC_URL) return;
-  const last = webhookTried.get(String(connection._id));
-  if (last && Date.now() - last < WEBHOOK_RETRY_MS) return;
-  webhookTried.set(String(connection._id), Date.now());
-  if (await registerWebhook(connection)) {
-    await ShopifyConnection.updateOne({ _id: connection._id }, { $set: { webhookActive: true } });
-    connection.webhookActive = true;
-  }
-};
-
-export const clearWebhookRetry = () => webhookTried.clear();
 
 /** Run now and then every 10 minutes; never overlaps itself, never takes the server down. */
 export const startShopifySync = ({ everyMs = EVERY_MS } = {}) => {

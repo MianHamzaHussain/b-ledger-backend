@@ -8,6 +8,7 @@ import { notify } from '../utils/notify.js';
 import { NOTIFICATION_TYPES } from '../utils/constants.js';
 import { appCredentials, validShop, verifyWebhookHmac } from '../utils/shopify/oauth.js';
 import { syncConnection } from '../utils/shopify/sync.js';
+import { markUninstalled } from '../utils/shopify/uninstall.js';
 
 /**
  * Everything Shopify tells B Ledger's app by itself — one address for every store, declared once in the app's settings
@@ -46,25 +47,7 @@ const handle = async (topic, connection, payload) => {
 
     case 'app/uninstalled':
       if (!connection) return;
-      await ShopifyConnection.updateOne(
-        { _id: connection._id },
-        {
-          $set: {
-            isActive: false,
-            uninstalledAt: new Date(),
-            lastError:
-              'Shopify was disconnected from this store. Press Reconnect to connect it again.'
-          },
-          $unset: { accessTokenEnc: 1, refreshTokenEnc: 1 }
-        }
-      );
-      await notify({
-        business: connection.business,
-        type: NOTIFICATION_TYPES.SHOPIFY_ATTENTION,
-        title: 'Shopify was disconnected',
-        body: 'The app was removed from your Shopify store, so new orders will not come in until you connect it again.',
-        link: '/integrations'
-      });
+      await markUninstalled(connection);
       return;
 
     case 'customers/data_request':

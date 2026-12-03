@@ -1056,12 +1056,12 @@ delivered · cancelled · unknown`. **PostEx is read code first, words second**,
   - **Phone notifications name the business.** `utils/pushHelper.js` builds each recipient's own text (`pushPayloadFor`): for someone who works on
     more than one business (an Admin once there is more than one) the title starts with it — "Qam Style · New order #0122" — and the payload always
     carries `business` (and `businessName`) so a tap opens the right business (`?biz=`, frontend `useBusinessFromLink`).
-  - **Shopify orders come in by themselves (`utils/shopify/`).** One `ShopifyConnection` per business (Client ID plain; Client secret and the 24-hour
-    token encrypted with `secretBox`, never returned). Auth is the client-credentials grant — it works only when the app and the store are in the same
-    Shopify organization. `sync.js` is **webhook-first**: a signed **webhook** (`POST /integrations/shopify/webhook`, raw body, HMAC with the Client secret, mounted before the JSON
-    parser) triggers a sync of that store — nothing in its body is trusted. The loop (`SHOPIFY_SYNC_SECONDS`, every 10 minutes) skips a store whose webhook is
+  - **Shopify orders come in by themselves (`utils/shopify/`).** One `ShopifyConnection` per business (its tokens encrypted with `secretBox`, never returned). Every
+    connection is the one-click kind (below); a row made the old way (typed keys, `client-credentials`, removed in Round 23 for App Store requirement 2.2.1) is
+    stopped when anything tries to use it and shows Reconnect. `sync.js` is **webhook-first**: the app-wide `orders/create` webhook (`POST /integrations/shopify/webhooks`)
+    triggers a sync of that store — nothing in its body is trusted. The loop (`SHOPIFY_SYNC_SECONDS`, every 10 minutes) skips a store whose webhook is
     active unless an hour has passed since its last check (a safety net — Shopify does not guarantee delivery); a store without a webhook is asked every pass.
-    `ensureWebhook` registers the webhook by itself once `API_PUBLIC_URL` is set (retried at most hourly per store), so no one has to reconnect. Orders placed
+    Orders placed
     before `goLiveAt` (the day it was connected) are never brought in. `importer.js` makes the order through the **existing** create/edit handlers
     (`callHandler`), with `clientRef = shopify:<id>` so one Shopify order can never become two. A line is matched to stock by a saved
     `ShopifyVariantLink`, else by a barcode in the Shopify SKU, else by the product name and size compared the way a person reads them (case, spacing and look-alike dashes ignored; never a guess — two stock items with one name is a hold). The link is saved; anything else is **held** (`ShopifyHold`) with the reason, naming the unmatched item —
@@ -1097,13 +1097,13 @@ delivered · cancelled · unknown`. **PostEx is read code first, words second**,
   - **Connect Shopify with one click (Round 17; `controllers/shopifyOAuthController.js`, `utils/shopify/{oauth,client,connect}.js`).** B Ledger is an
     unlisted **public Shopify app**, so an owner connects without any key. It is a standalone (not embedded) app, so it uses Shopify's
     **authorization-code flow** with **expiring tokens** (Shopify requires them for new public apps): the access token lasts an hour, the refresh
-    token 90 days and **rotates on every renewal**. `ShopifyConnection.authType` is `oauth` (one click) or `client-credentials` (the old way:
-    the business made its own app and typed its keys; kept until every business has moved).
+    token 90 days and **rotates on every renewal**. `ShopifyConnection.authType` is `oauth`; `client-credentials` survives only as a
+    label on old stopped rows (the business made its own app and typed its keys; removed in Round 23).
     - **The trip.** The button `POST /oauth/ticket` returns `/oauth/begin?ticket=` (one-time, 2 minutes). `begin` — a top-level page on our own
       address — burns the ticket, sets the httpOnly `bl_shopify` cookie (10 minutes, `SameSite=Lax`, path `/api/v1/integrations/shopify`; only its hash
       is saved) and sends the browser to `SHOPIFY_INSTALL_URL`. After **Install**, Shopify opens the app's App URL `GET /install`; the cookie says which
       business began it, so no question is asked. `/install` makes a `state` and sends the browser to Shopify's approval page; Shopify returns to
-      `GET /oauth/callback`. **"Type your store address"** (`POST /oauth/start`) is the same without the cookie. An install that began on Shopify with no
+      `GET /oauth/callback`. Installation always begins on Shopify (App Store requirement 2.3.1): there is no way to type a store address. A store that is already connected and opens the app from Shopify is shown the app — unless Shopify no longer accepts its token (it was removed and installed again faster than the `app/uninstalled` webhook arrived; `shopifyStillAccepts` in `utils/shopify/connect.js` asks one cheap question, and only a refused token or a refused renewal counts as "no", never a busy Shopify): then it is stopped as an uninstall would (`markUninstalled`, shared with the webhook) and sent to Shopify's approval again (requirement 2.3.4). An install that began on Shopify with no
       cookie ends as a **pending** record: the callback sends the person to `/integrations/shopify/finish?ticket=`, who chooses the business
       (`GET /oauth/pending`, `POST /oauth/claim`). `ShopifyInstall` holds each trip (hashes only, tokens encrypted, TTL: 10 minutes; pending 60).
     - **Checks, in this order, before anything is saved:** our record of the `state` (single use, deleted before the code is traded) → Shopify's
@@ -1120,7 +1120,7 @@ delivered · cancelled · unknown`. **PostEx is read code first, words second**,
       `shopify/shopify.app.toml` — `orders/create` (runs the usual import), `app/uninstalled` (connection stops, tokens forgotten, a bell) and Shopify's three
       privacy topics. The signature is checked first (401 for anything else, the same answer whatever the cause). `customers/data_request` rings a bell for a
       person to answer; `customers/redact` deletes that customer's waiting holds; `shop/redact` deletes the connection, its holds and its variant links —
-      **orders already brought in stay** (the business's own records). A one-click connection registers no webhook of its own (`ensureWebhook` skips it).
+      **orders already brought in stay** (the business's own records). No store has a webhook of its own: the app-wide ones cover every store.
     - **A Shopify app for one business** (`ShopifyApp`, admin-only `PUT /app`): "custom distribution", no Shopify review. `appCredentials()` picks the
       business's own app when it has one, otherwise the public app; the rest is identical.
     - **Orders ask for no email** (Shopify's protected customer data): the query has only name, address and phone, which need Shopify's approval for real stores.

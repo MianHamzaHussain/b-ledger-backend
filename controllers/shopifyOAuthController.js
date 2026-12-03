@@ -12,7 +12,8 @@ import {
   assertStoreFree,
   InstallRefusal,
   mayConnect,
-  saveOauthConnection
+  saveOauthConnection,
+  shopifyStillAccepts
 } from '../utils/shopify/connect.js';
 import {
   appCredentials,
@@ -25,6 +26,7 @@ import {
   validShop,
   verifyQueryHmac
 } from '../utils/shopify/oauth.js';
+import { markUninstalled } from '../utils/shopify/uninstall.js';
 
 /**
  * Connect Shopify with one click — B Ledger is a Shopify app (OAuth, Shopify's authorization-code flow), so a business owner
@@ -35,7 +37,7 @@ import {
  *     link → Shopify's approval → /install (reads the cookie) → Shopify's approval → /oauth/callback → connected;
  *   • from Shopify with no cookie (our install link opened elsewhere, or Shopify's own review): the callback saves the approval
  *     as `pending` and sends the person to a page to choose the business → /oauth/claim.
- * Also: "type your store address" (/oauth/start), the fallback when a cookie cannot be used.
+ * Installation always begins on Shopify (App Store requirement 2.3.1): there is no way to type a store address.
  *
  * Every page the browser lands on (begin, install, callback) answers with a redirect back into the web app — never a raw error
  * page — and every request that arrives from Shopify is checked against Shopify's signature before anything else happens.
@@ -43,7 +45,6 @@ import {
  *
  * @route  POST /api/v1/integrations/shopify/oauth/ticket   (integrations:update)
  * @route  GET  /api/v1/integrations/shopify/oauth/begin    (public: a one-time ticket)
- * @route  POST /api/v1/integrations/shopify/oauth/start    (integrations:update)
  * @route  GET  /api/v1/integrations/shopify/install        (public: Shopify's signature) — the app's "App URL"
  * @route  GET  /api/v1/integrations/shopify/oauth/callback (public: Shopify's signature + our state)
  * @route  GET  /api/v1/integrations/shopify/oauth/pending  (integrations:update)
@@ -136,37 +137,6 @@ export const beginInstall = async (req, res) => {
   }
 };
 
-/** "Or type your store address": no cookie needed — the business travels in our own record, tied to the `state`. */
-export const startByShop = asyncHandler(async (req, res) => {
-  const { business } = req.body;
-  assertBusinessInScope(req, business);
-  const shop = validShop(req.body.shop);
-  if (!shop) {
-    throw new ErrorResponse('Enter your store address, like mystore.myshopify.com', 400);
-  }
-  const creds = await credsFor(business);
-  if (!ready(creds, { needsInstallUrl: false })) throw new ErrorResponse(NOT_READY, 503);
-  try {
-    await assertStoreFree(shop, business);
-  } catch (err) {
-    throw new ErrorResponse(err.message, 400);
-  }
-
-  const state = randomToken();
-  await ShopifyInstall.create({
-    kind: 'start',
-    business,
-    user: req.user.id,
-    shop,
-    stateHash: hashOf(state),
-    expiresAt: new Date(Date.now() + TRIP_MS)
-  });
-  res.status(200).json({
-    success: true,
-    data: { url: authorizeUrl({ shop, clientId: creds.clientId, state }) }
-  });
-});
-
 /**
  * Shopify sends the browser here (the app's "App URL") when someone presses Install. The signature is checked first. The cookie
  * from /oauth/begin says which business began it; without one, the approval will wait for the person to choose.
@@ -199,8 +169,13 @@ export const installLanding = async (req, res) => {
     if (!creds.clientId) return fail(res, 'notready');
 
     // Opened from Shopify's own admin by a store that is already connected: nothing to do but show it.
-    const connected = await ShopifyConnection.exists({ shop, isActive: true });
-    if (connected && !install) return toApp(res, {});
+    // A reinstall can reach us before Shopify's "app removed" notice does: the connection still looks active but its token is
+    // dead. Showing the app then would skip the approval (requirement 2.3.4), so ask Shopify first.
+    const connected = await ShopifyConnection.findOne({ shop, isActive: true });
+    if (connected && !install) {
+      if ((await shopifyStillAccepts(connected)) !== 'no') return toApp(res, {});
+      await markUninstalled(connected);
+    }
 
     const state = randomToken();
     if (install) {

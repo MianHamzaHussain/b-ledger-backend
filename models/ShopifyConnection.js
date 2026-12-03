@@ -18,26 +18,16 @@ const ShopifyConnectionSchema = new mongoose.Schema(
     /** The store's name as Shopify reports it, for display. */
     shopName: { type: String, trim: true },
     /**
-     * How it was connected. `client-credentials`: the business made its own Shopify app and typed its Client ID and secret
-     * (the old way, kept until every business has moved). `oauth`: B Ledger's own Shopify app was installed with one click —
-     * no keys, and the tokens expire (an hour) and are renewed from a refresh token (90 days).
+     * How it was connected. `oauth`: B Ledger's own Shopify app was installed with one click — no keys, and the tokens expire
+     * (an hour) and are renewed from a refresh token (90 days). `client-credentials` exists only on old rows: the business made
+     * its own app and typed its keys. That way was removed in Round 23 (App Store requirement 2.2.1); such a row is stopped and
+     * shows Reconnect.
      */
     authType: {
       type: String,
       enum: ['client-credentials', 'oauth'],
-      default: 'client-credentials'
+      default: 'oauth'
     },
-    clientId: {
-      type: String,
-      trim: true,
-      required: [
-        function needsClientId() {
-          return this.authType !== 'oauth';
-        },
-        'Enter the Client ID'
-      ]
-    },
-    clientSecretEnc: { type: String, select: false },
     accessTokenEnc: { type: String, select: false },
     tokenExpiresAt: { type: Date },
     /** oauth only: renews the access token. Rotates on every renewal, so the pair is always saved together. */

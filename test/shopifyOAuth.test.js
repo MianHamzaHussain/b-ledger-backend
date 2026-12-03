@@ -18,8 +18,7 @@ import {
   getPending,
   installLanding,
   oauthCallback,
-  setOwnApp,
-  startByShop
+  setOwnApp
 } from '../controllers/shopifyOAuthController.js';
 
 /**
@@ -174,28 +173,26 @@ test('one click end to end: connected to the business that pressed it, tokens en
   assert.equal(await ShopifyInstall.countDocuments(), 0, 'the trip is forgotten once finished');
 });
 
-test('typing the store address works without a cookie, and cleans what was pasted', async () => {
-  fakeShopify();
-  const res = await callHandler(startByShop, {
-    user: admin,
-    body: { business: biz._id, shop: 'https://Test-Shop.myshopify.com/admin' }
-  });
-  const url = new URL(res.body.data.url);
-  assert.equal(url.hostname, 'test-shop.myshopify.com');
-  const done = await callback(url.searchParams.get('state'));
-  assert.equal(done.redirectedTo, `${FRONT}?shopify=connected`);
-  assert.equal((await ShopifyConnection.findOne({ business: biz._id })).authType, 'oauth');
+test('there is no way to type a store address: installation always begins on Shopify', async () => {
+  const { default: router } = await import('../routes/shopify.js');
+  const paths = router.stack.map(layer => layer.route?.path).filter(Boolean);
+  assert.ok(!paths.includes('/oauth/start'));
+  assert.ok(paths.includes('/oauth/ticket'));
 });
 
-test('a store address that is not a store is refused before anything is saved', async () => {
-  for (const shop of ['evil.com/x', 'a b', 'shop.evil.com', '@x', '']) {
-    await assert.rejects(
-      callHandler(startByShop, { user: admin, body: { business: biz._id, shop } }),
-      /store address/,
-      shop
-    );
-  }
-  assert.equal(await ShopifyInstall.countDocuments(), 0);
+test('the typed-key way is gone: no save-keys route and no per-store webhook route', async () => {
+  const { default: router } = await import('../routes/shopify.js');
+  const root = router.stack.find(layer => layer.route?.path === '/').route;
+  assert.equal(root.methods.put, undefined);
+  assert.ok(root.methods.get && root.methods.delete);
+
+  const { readFile } = await import('node:fs/promises');
+  const server = await readFile(new URL('../server.js', import.meta.url), 'utf8');
+  assert.ok(
+    !server.includes("integrations/shopify/webhook'"),
+    'only /webhooks (the app-wide one) remains'
+  );
+  assert.ok(server.includes('integrations/shopify/webhooks'));
 });
 
 test('everything wrong at the callback is refused, nothing is saved, and the browser goes back into the app with a reason', async () => {
@@ -286,12 +283,7 @@ test('a store already linked to another business is refused — one store, one b
     goLiveAt: new Date(),
     createdBy: admin._id
   });
-  // Typing the address says so at once…
-  await assert.rejects(
-    callHandler(startByShop, { user: admin, body: { business: biz._id, shop: 'test-shop' } }),
-    /already linked to another business/
-  );
-  // …and so does an install that reaches the callback.
+  // An install that reaches the callback is refused.
   const state = stateOf(await install({ cookie: (await press()).cookie }));
   assert.equal(reasonOf(await callback(state)), 'taken');
   assert.equal(await ShopifyConnection.countDocuments({ business: biz._id }), 0);
@@ -485,10 +477,76 @@ test('the App URL refuses a bad signature, and a store already connected is just
   assert.equal(reasonOf(bad), 'invalid');
   assert.equal(await ShopifyInstall.countDocuments(), 0);
 
-  await oauthConnection();
+  await oauthConnection({ tokenExpiresAt: new Date(Date.now() + 30 * 60_000) });
   const opened = await install();
   assert.equal(opened.redirectedTo, FRONT, 'no second connection is started');
   assert.equal(await ShopifyInstall.countDocuments(), 0);
+});
+
+// A reinstall can arrive before Shopify's "app removed" notice: requirement 2.3.4 says approval is asked again.
+const liveConnection = () =>
+  oauthConnection({ tokenExpiresAt: new Date(Date.now() + 30 * 60_000) });
+
+test('the App URL for a connection Shopify still accepts goes into the app and changes nothing', async () => {
+  fakeShopify();
+  const conn = await liveConnection();
+  const opened = await install();
+  assert.equal(opened.redirectedTo, FRONT);
+  const after = await ShopifyConnection.findById(conn._id);
+  assert.equal(after.isActive, true);
+  assert.equal(await ShopifyInstall.countDocuments(), 0);
+});
+
+test('the App URL for a store whose token Shopify refuses starts the approval again and disconnects the old connection', async () => {
+  fakeShopify({ shopStatus: 401 });
+  const conn = await liveConnection();
+  const opened = await install();
+  const url = new URL(opened.redirectedTo);
+  assert.equal(url.hostname, 'test-shop.myshopify.com');
+  assert.equal(url.pathname, '/admin/oauth/authorize');
+  assert.equal(url.searchParams.get('client_id'), ENV.SHOPIFY_API_KEY);
+
+  const after = await ShopifyConnection.findById(conn._id).select(
+    '+accessTokenEnc +refreshTokenEnc'
+  );
+  assert.equal(after.isActive, false);
+  assert.equal(after.accessTokenEnc, undefined);
+  assert.equal(after.refreshTokenEnc, undefined);
+  assert.ok(after.uninstalledAt);
+  assert.equal(await ShopifyInstall.countDocuments({ kind: 'start' }), 1);
+});
+
+test('a token that ran out and can not be renewed is the same: approval is asked again', async () => {
+  fakeShopify({ refreshStatus: 400 });
+  const conn = await oauthConnection();
+  const opened = await install();
+  assert.equal(new URL(opened.redirectedTo).pathname, '/admin/oauth/authorize');
+  assert.equal((await ShopifyConnection.findById(conn._id)).isActive, false);
+});
+
+test('a busy Shopify at the App URL disconnects nothing: the app just opens', async () => {
+  fakeShopify({ shopStatus: 503 });
+  const conn = await liveConnection();
+  const opened = await install();
+  assert.equal(opened.redirectedTo, FRONT);
+  assert.equal((await ShopifyConnection.findById(conn._id)).isActive, true);
+  assert.equal(await ShopifyInstall.countDocuments(), 0);
+});
+
+test('after a reinstall is noticed, finishing the approval can be claimed for the old business', async () => {
+  fakeShopify({ shopStatus: 401 });
+  await liveConnection();
+  const opened = await install();
+  fakeShopify();
+  const done = await callback(stateOf(opened));
+  assert.match(done.redirectedTo, /\/integrations\/shopify\/finish\?ticket=/);
+  const ticket = queryOf(done.redirectedTo).ticket;
+  const claimed = await callHandler(claimInstall, {
+    user: admin,
+    body: { business: biz._id, ticket }
+  });
+  assert.equal(claimed.statusCode, 200);
+  assert.equal(await ShopifyConnection.countDocuments({ business: biz._id, isActive: true }), 1);
 });
 
 // ---- a business's own Shopify app (custom distribution) -------------------------------------------------------------------
@@ -558,8 +616,8 @@ test('the card is told how a store is connected, and when it must be connected a
   const live = await read();
   assert.equal(live.authType, 'oauth');
   assert.equal(live.needsReconnect, false);
-  assert.equal(live.clientId, null);
-  assert.equal(live.hasSecret, false);
+  assert.equal(live.clientId, undefined, 'no key field exists any more');
+  assert.equal(live.hasSecret, undefined);
   assert.ok(!JSON.stringify(live).includes('at_') && !JSON.stringify(live).includes('old_'));
 
   await ShopifyConnection.updateOne({ _id: conn._id }, { $set: { isActive: false } });

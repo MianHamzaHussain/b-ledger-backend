@@ -8,8 +8,9 @@ import { decryptSecret, encryptSecret } from '../secretBox.js';
  * a demo) replaces it and can never reach a real store. Shopify's own words for an error are turned into plain
  * ones a shop owner can act on.
  *
- * Auth is the client-credentials grant: the app's Client ID and secret are exchanged for a token that lasts 24
- * hours. It works when the app and the store belong to the same Shopify organization (Shopify's own rule).
+ * Auth is Shopify's authorization-code flow with expiring tokens (see `oauthToken`). The old way, where a business typed its own
+ * app's keys, was removed in Round 23 (App Store requirement 2.2.1): a connection made that way is stopped and must be
+ * connected again.
  */
 export const shopifyDeps = { fetchImpl: (...args) => fetch(...args) };
 
@@ -19,24 +20,17 @@ const TIMEOUT_MS = 20_000;
 const RENEW_BEFORE_MS = 10 * 60 * 1000;
 
 export class ShopifyError extends Error {
-  constructor(message, { status, retryable = false, reconnect = false } = {}) {
+  constructor(message, { status, retryable = false, reconnect = false, rejected = false } = {}) {
     super(message);
     this.name = 'ShopifyError';
     this.statusCode = status ?? 502;
     this.retryable = retryable;
     /** The saved connection can no longer work (store removed the app, or the refresh token ran out): connect again. */
     this.reconnect = reconnect;
+    /** Shopify answered 401 to a token we believed good: it no longer accepts it (the app was removed). */
+    this.rejected = rejected;
   }
 }
-
-/** A store address as people write it — "https://4fguhm-z1.myshopify.com/" — down to its subdomain. */
-export const cleanShop = value =>
-  String(value ?? '')
-    .trim()
-    .toLowerCase()
-    .replace(/^https?:\/\//, '')
-    .replace(/\.myshopify\.com.*$/, '')
-    .replace(/\/.*$/, '');
 
 export const send = async (url, init) => {
   try {
@@ -46,50 +40,6 @@ export const send = async (url, init) => {
       retryable: true
     });
   }
-};
-
-/** Exchange the Client ID and secret for a 24-hour token — also the test that they are right. */
-export const requestToken = async ({ shop, clientId, clientSecret }) => {
-  const res = await send(`https://${shop}.myshopify.com/admin/oauth/access_token`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({
-      grant_type: 'client_credentials',
-      client_id: clientId,
-      client_secret: clientSecret
-    })
-  });
-  const body = await res.json().catch(() => ({}));
-  if (res.ok && body.access_token) {
-    return {
-      accessToken: body.access_token,
-      expiresAt: new Date(Date.now() + (Number(body.expires_in) || 86_399) * 1000),
-      scope: body.scope ?? ''
-    };
-  }
-  const why = String(body.error_description ?? body.error ?? '');
-  if (res.status === 404) {
-    throw new ShopifyError(
-      'Shopify does not know that store address. Use only the part before .myshopify.com (for admin.shopify.com/store/my-shop, that is my-shop).',
-      { status: 400 }
-    );
-  }
-  if (/shop_not_permitted/.test(why)) {
-    throw new ShopifyError(
-      'This app and the store are not in the same Shopify organization, so this way of connecting cannot be used for this store.',
-      { status: 400 }
-    );
-  }
-  if (res.status === 400 || res.status === 401 || res.status === 403) {
-    throw new ShopifyError(
-      'Shopify did not accept that Client ID and Client secret. Check that the ID and the secret are not swapped, and that the app is installed on this store.',
-      { status: 400 }
-    );
-  }
-  throw new ShopifyError('Shopify refused the request. Try again later.', {
-    status: 502,
-    retryable: res.status >= 500
-  });
 };
 
 const NEEDS_RECONNECT = 'Shopify needs to be connected again. Press Reconnect.';
@@ -219,20 +169,12 @@ export const tokenFor = async connection => {
       );
     return renewing.get(id);
   }
-  const left = connection.tokenExpiresAt ? connection.tokenExpiresAt.getTime() - Date.now() : 0;
-  if (connection.accessTokenEnc && left > RENEW_BEFORE_MS) {
-    return decryptSecret(connection.accessTokenEnc);
-  }
-  const fresh = await requestToken({
-    shop: connection.shop,
-    clientId: connection.clientId,
-    clientSecret: decryptSecret(connection.clientSecretEnc)
-  });
+  // Made the old way (typed keys, removed in Round 23): it can never work again, so say so once and stop it.
   await ShopifyConnection.updateOne(
     { _id: connection._id },
-    { $set: { accessTokenEnc: encryptSecret(fresh.accessToken), tokenExpiresAt: fresh.expiresAt } }
+    { $set: { isActive: false, lastError: NEEDS_RECONNECT } }
   );
-  return fresh.accessToken;
+  throw new ShopifyError(NEEDS_RECONNECT, { status: 400, reconnect: true });
 };
 
 /** Run one GraphQL query or mutation against the store. Returns Shopify's `data`; a problem is an error. */
@@ -249,6 +191,12 @@ export const graphql = async (connection, query, variables = {}) => {
   const body = await res.json().catch(() => ({}));
   if (res.status === 429 || res.status >= 500) {
     throw new ShopifyError('Shopify is busy. It will be tried again shortly.', { retryable: true });
+  }
+  if (res.status === 401) {
+    throw new ShopifyError('Shopify did not accept this connection.', {
+      status: 502,
+      rejected: true
+    });
   }
   if (!res.ok || body.errors?.length) {
     // Shopify lists EVERY refused field in one answer: say them all, with the permission each needs, so a missing permission is

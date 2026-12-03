@@ -6,10 +6,8 @@ import { validate } from '../middlewares/validate.js';
 import {
   shopifyBusinessSchema,
   shopifyClaimSchema,
-  shopifyConnectSchema,
   shopifyLinkSchema,
-  shopifyOwnAppSchema,
-  shopifyStartSchema
+  shopifyOwnAppSchema
 } from '../schemas/shopify.js';
 import {
   beginInstall,
@@ -18,11 +16,9 @@ import {
   getPending,
   installLanding,
   oauthCallback,
-  setOwnApp,
-  startByShop
+  setOwnApp
 } from '../controllers/shopifyOAuthController.js';
 import {
-  connectShopify,
   disconnectShopify,
   getShopify,
   ignoreHold,
@@ -60,13 +56,6 @@ router.use(protect);
  *     responses:
  *       200: { description: "{ url }" }
  *       503: { description: The Shopify app is not set up on this server yet }
- * /integrations/shopify/oauth/start:
- *   post:
- *     summary: Begin "Connect Shopify" from a typed store address — returns Shopify's approval address
- *     tags: [Integrations]
- *     security: [{ bearerAuth: [] }]
- *     responses:
- *       200: { description: "{ url }" }
  * /integrations/shopify/oauth/pending:
  *   get:
  *     summary: Which store is waiting to be linked (an install that began on Shopify)
@@ -96,13 +85,6 @@ router.post(
   validate(shopifyBusinessSchema),
   createTicket
 );
-router.post(
-  '/oauth/start',
-  can('integrations', 'update'),
-  restrictBusinessToScope(),
-  validate(shopifyStartSchema),
-  startByShop
-);
 router.get('/oauth/pending', can('integrations', 'update'), getPending);
 router.post(
   '/oauth/claim',
@@ -130,15 +112,8 @@ router.put(
  *       - { in: query, name: business, required: true, schema: { type: string } }
  *     responses:
  *       200: { description: "{ connected: false } or the connection's state" }
- *   put:
- *     summary: Connect (or update) the store — the Client ID and secret are tested before anything is saved
- *     tags: [Integrations]
- *     security: [{ bearerAuth: [] }]
- *     responses:
- *       200: { description: The connection }
- *       400: { description: Shopify did not accept the address, ID or secret — in plain words }
  *   delete:
- *     summary: Disconnect the store and forget its secret; orders already brought in stay
+ *     summary: Disconnect the store and forget its tokens; orders already brought in stay
  *     tags: [Integrations]
  *     security: [{ bearerAuth: [] }]
  *     responses:
@@ -147,12 +122,6 @@ router.put(
 router
   .route('/')
   .get(can('integrations', 'read'), getShopify)
-  .put(
-    can('integrations', 'update'),
-    restrictBusinessToScope(),
-    validate(shopifyConnectSchema),
-    connectShopify
-  )
   .delete(can('integrations', 'update'), disconnectShopify);
 
 /**
