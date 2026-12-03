@@ -32,15 +32,6 @@ export class ShopifyError extends Error {
   }
 }
 
-/** A store address as people write it — "https://4fguhm-z1.myshopify.com/" — down to its subdomain. */
-export const cleanShop = value =>
-  String(value ?? '')
-    .trim()
-    .toLowerCase()
-    .replace(/^https?:\/\//, '')
-    .replace(/\.myshopify\.com.*$/, '')
-    .replace(/\/.*$/, '');
-
 export const send = async (url, init) => {
   try {
     return await shopifyDeps.fetchImpl(url, { ...init, signal: AbortSignal.timeout(TIMEOUT_MS) });
