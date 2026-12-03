@@ -626,6 +626,15 @@ charged again (owner's rule, 2026-11-26; before it, both parcels were charged).
     → COD 200, 4100 200, shop bears 76.25; 16,000 → 20,000 agreed 300 → COD 4,300; 16,000 → 11,000 agreed 300 → COD 0, Rs 4,700
     owed back at once; swap, same price, agreed 500 → pays 500 before it goes, 4100 268.25, 4200 231.75. `test/exchangeScenarios.test.js`.
   - If that replacement is later cancelled after delivery the extra is not refunded automatically — a person does it.
+  - **A swap's leftover credit** (Hotfix 2026-12-03, order #0751). The old order's whole credit counts, so a swap for a cheaper item
+    leaves money over (15,200 → 15,000 leaves 200), and by default that counts toward the delivery charge (agreed 700 → the customer
+    sends 500). The system only knows the old order's total, not that 200 of it was the first parcel's delivery charge, so the person
+    chooses: **`keepLeftover`** (swap body; quote `?keepLeftover=true`; refused with a free delivery, ignored when nothing is left) works
+    the charge out against the price alone (the customer sends the full 700) and `keepLeftoverCredit` posts Dr Advances / Cr Delivery
+    charged to customers (4200) for the leftover, as a `kept` row "Leftover credit kept by the shop" — so the order holds exactly its
+    total, nothing is owed back, and `undoExchangeCosts` releases it with the delivery charge on a cancel. The exchange quote reports
+    `leftover` and `keepsLeftover`. **`GET /orders/:id/refund-quote`** adds `exchangeCharge` (`{ charge, agreed, fromCredit, paidDirect,
+leftoverKept }`) for a replacement whose charge was booked at creation, else null — display only, no figure changes.
 - **A waiting exchange's credit is not a refund** (Round 16b). While some items came back for an exchange and no replacement has carried
   their credit (`pendingExchangeRows`), the order holds a **credit**. A plain refund of it is refused ("This is credit for a
   replacement…"); `POST /orders/:id/refunds` with `dropExchange: true` pays back **exactly** that credit and ends the exchange (the
