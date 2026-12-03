@@ -92,6 +92,8 @@ import {
 import {
   applyExchangeKeep,
   exchangeKeep,
+  keepLeftoverCredit,
+  releaseLeftoverCredit,
   settleCourierCosts,
   undoExchangeCosts,
   waiveExchangeCosts
@@ -685,6 +687,10 @@ export const updateOrder = asyncHandler(async (req, res, next) => {
   res.status(200).json({ success: true, data: order });
 });
 
+/** What the old order's credit leaves above the new price, when the person chose to keep it (a swap that is not free). */
+const leftoverToKeep = (body, creditPaisa, totalPaisa) =>
+  body.keepLeftover && body.isSwap && !body.freeCourier ? Math.max(0, creditPaisa - totalPaisa) : 0;
+
 /** Book the pickup charge now, when the courier's bill is already known. */
 const bookReturnCharge = async (order, returnCharge, userId) => {
   if (returnCharge == null) return;
@@ -739,10 +745,18 @@ const makeReplacement = async (original, body, userId, beforeCreate, { partial =
     });
     if (partial) markPartialCreditMoved(original, replacement, credit?.amountPaisa ?? 0, userId);
     else markCreditMoved(original, replacement, credit?.amountPaisa ?? 0, userId);
+    // A swap whose old order left more than this one costs: the shop may keep that leftover (the first parcel's delivery
+    // charge, say) instead of letting it count toward this parcel's charge. Then the charge is worked out against the price
+    // alone, and the leftover is kept on its own below.
+    const leftoverPaisa = leftoverToKeep(
+      body,
+      credit?.amountPaisa ?? 0,
+      toPaisa(replacement.total)
+    );
     // The customer pays the new parcel's courier cost: kept back from the credit now, so the COD carries it.
     const keep = await exchangeKeep(original, {
       newTotalPaisa: toPaisa(replacement.total),
-      creditPaisa: credit?.amountPaisa ?? 0,
+      creditPaisa: (credit?.amountPaisa ?? 0) - leftoverPaisa,
       isSwap: Boolean(body.isSwap),
       freeCourier: Boolean(body.freeCourier),
       agreedPaisa: toPaisa(body.deliveryCharge ?? 0)
@@ -769,6 +783,11 @@ const makeReplacement = async (original, body, userId, beforeCreate, { partial =
       // Nothing to keep (no cost known yet, or the customer is owed money) is a no-op; an agreed charge is settled here.
       await applyExchangeKeep(replacement, keep, userId);
     }
+    await keepLeftoverCredit(replacement, {
+      leftoverPaisa,
+      fromNumber: original.orderNumber,
+      userId
+    });
     return replacement;
   } catch (err) {
     await unholdStock(newItems);
@@ -850,7 +869,16 @@ export const getRefundQuote = asyncHandler(async (req, res) => {
       waitingFor: q.waitingFor,
       settled: q.settled,
       waived: q.waived,
-      reason: q.reason
+      reason: q.reason,
+      exchangeCharge: q.exchangeCharge
+        ? {
+            charge: fromPaisa(q.exchangeCharge.chargePaisa),
+            agreed: q.exchangeCharge.agreed,
+            fromCredit: fromPaisa(q.exchangeCharge.fromCreditPaisa),
+            paidDirect: fromPaisa(q.exchangeCharge.paidDirectPaisa),
+            leftoverKept: fromPaisa(q.exchangeCharge.leftoverKeptPaisa)
+          }
+        : null
     }
   });
 });
@@ -859,7 +887,7 @@ export const getRefundQuote = asyncHandler(async (req, res) => {
  * @desc   What an exchange would cost the customer, before the replacement is made: the price difference plus the
  *         new parcel's courier cost. `owes` true → they pay `cod` (return first) or `pays` (swap); false → they are
  *         owed money back, less `fixed` (the costs known now) and the replacement's tax on nothing.
- * @route  GET /api/v1/orders/:id/exchange-quote?total=<replacement total, rupees>&swap=true|false&lines=&free=&charge=  (orders:read)
+ * @route  GET /api/v1/orders/:id/exchange-quote?total=<replacement total, rupees>&swap=true|false&lines=&free=&charge=&keepLeftover=  (orders:read)
  */
 export const getExchangeQuote = asyncHandler(async (req, res, next) => {
   const original = req.resource;
@@ -904,9 +932,12 @@ export const getExchangeQuote = asyncHandler(async (req, res, next) => {
   if (free && charge > 0) {
     return next(new ErrorResponse('Choose one: an agreed charge or free delivery', 400));
   }
+  // What the old order leaves above this price (a swap that is not free) — the person may choose to keep it.
+  const leftoverPaisa = isSwap && !free ? Math.max(0, creditPaisa - toPaisa(total)) : 0;
+  const keepsLeftover = leftoverPaisa > 0 && req.query.keepLeftover === 'true';
   const keep = await exchangeKeep(original, {
     newTotalPaisa: toPaisa(total),
-    creditPaisa,
+    creditPaisa: keepsLeftover ? creditPaisa - leftoverPaisa : creditPaisa,
     isSwap,
     freeCourier: free,
     agreedPaisa: toPaisa(charge)
@@ -914,6 +945,8 @@ export const getExchangeQuote = asyncHandler(async (req, res, next) => {
   res.status(200).json({
     success: true,
     data: {
+      leftover: fromPaisa(leftoverPaisa),
+      keepsLeftover,
       owes: keep.owes,
       isSwap,
       isPartial,
@@ -1052,7 +1085,7 @@ export const swapOrder = asyncHandler(async (req, res, next) => {
   // charge agreed with them, or nothing when it is free.
   const { owes, basePaisa: duePaisa } = await exchangeKeep(original, {
     newTotalPaisa: newTotal,
-    creditPaisa: credit,
+    creditPaisa: credit - leftoverToKeep({ ...req.body, isSwap: true }, credit, newTotal),
     isSwap: true,
     freeCourier: Boolean(req.body.freeCourier),
     agreedPaisa: toPaisa(req.body.deliveryCharge ?? 0)
@@ -1375,6 +1408,7 @@ export const updateOrderStatus = asyncHandler(async (req, res, next) => {
   if (status === ORDER_STATUS.CANCELLED || status === ORDER_STATUS.RETURNED) {
     // An exchange's replacement that never arrives: its costs were fixed assuming it would.
     await undoExchangeCosts(order, req.user.id);
+    await releaseLeftoverCredit(order, req.user.id);
     if (scratchLines(order).length) {
       await putScratchInStock(order, req.body.scratchPieces, req.user.id);
     } else if (!order.customCostWriteOff) {

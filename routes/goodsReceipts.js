@@ -5,6 +5,7 @@ import { validate } from '../middlewares/validate.js';
 import advancedResults from '../middlewares/advancedResults.js';
 import GoodsReceipt from '../models/GoodsReceipt.js';
 import {
+  goodsReceiptCorrectCostSchema,
   goodsReceiptCreateSchema,
   goodsReceiptNoteSchema,
   goodsReceiptReturnSchema
@@ -16,6 +17,7 @@ import {
   createGoodsReceipt,
   updateGoodsReceiptNote,
   returnGoods,
+  correctGoodsCost,
   undoGoodsReceipt
 } from '../controllers/goodsReceiptController.js';
 
@@ -176,6 +178,43 @@ router.post(
   can('goodsReceipts', 'update'),
   loadScoped(GoodsReceipt),
   undoGoodsReceipt
+);
+
+/**
+ * @swagger
+ * /goods-receipts/{id}/correct-cost:
+ *   post:
+ *     summary: The supplier's price was wrong on some lines — correct it (stock never moves)
+ *     description: >
+ *       Needs See costs. Works whether or not the pieces are sold: the supplier's bill moves by the difference on the pieces
+ *       kept (what went back cancels), the part for pieces still on the shelf goes to Inventory and re-averages the size's
+ *       cost, the part for pieces already sold goes to Cost of Goods Sold. Refused if the delivery was undone or its bill
+ *       was reversed in Books. Every correction is kept on the receipt.
+ *     tags: [Goods received]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters: [{ in: path, name: id, required: true, schema: { type: string } }]
+ *     requestBody:
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [lines, reason]
+ *             properties:
+ *               lines: { type: array, items: { type: object, properties: { line: { type: string }, unitCost: { type: number } } } }
+ *               reason: { type: string }
+ *     responses:
+ *       200: { description: The receipt with its new prices and the correction on record }
+ *       400: { description: Nothing changes, the delivery was undone, or its bill was reversed in Books }
+ *       403: { description: Needs See costs }
+ *       404: { description: Not found, or outside your businesses }
+ */
+router.post(
+  '/:id/correct-cost',
+  can('goodsReceipts', 'update'),
+  can('costs', 'read'),
+  loadScoped(GoodsReceipt),
+  validate(goodsReceiptCorrectCostSchema),
+  correctGoodsCost
 );
 
 export default router;

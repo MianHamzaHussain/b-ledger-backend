@@ -747,6 +747,10 @@ router.get('/journal', can('journal', 'read'), getJournal);
  *       if the entry is itself a reversal, or has already been reversed. This is
  *       the correct way to undo — editing a posted entry is intentionally not
  *       possible.
+ *       Books reverses only entries no record owns (manual, expense, payment,
+ *       transfer, asset, courier invoice…). An entry that belongs to a goods
+ *       receipt, an order, a batch or a reseller handover is refused with where to
+ *       undo it — the journal list marks each row `canReverse` / `reverseHint`.
  *     tags: [Finance]
  *     security: [{ bearerAuth: [] }]
  *     parameters: [{ in: path, name: id, required: true, schema: { type: string } }]
@@ -760,7 +764,7 @@ router.get('/journal', can('journal', 'read'), getJournal);
  *         content:
  *           application/json:
  *             example: { success: true, data: { _id: "66f...02", reversalOf: "66f...01", memo: "Reversal of entry 66f...01" } }
- *       400: { description: Already reversed, or the entry is itself a reversal }
+ *       400: { description: Already reversed, itself a reversal, or owned by a record (undo it there) }
  *       404: { description: Not found or out of scope }
  */
 router.post(

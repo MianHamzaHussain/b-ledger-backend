@@ -71,3 +71,19 @@ export const goodsReceiptReturnSchema = z.object({
   date,
   note
 });
+
+/** The right price per piece on some lines of a delivery, and why — stock never moves. */
+export const goodsReceiptCorrectCostSchema = z.object({
+  lines: z
+    .array(z.object({ line: id, unitCost }))
+    .min(1, 'Choose what to correct')
+    .refine(
+      lines => new Set(lines.map(l => l.line)).size === lines.length,
+      'Each line can only be listed once'
+    ),
+  reason: z
+    .string()
+    .trim()
+    .min(3, 'Say why the price was wrong')
+    .max(300, 'Keep the reason under 300 characters')
+});

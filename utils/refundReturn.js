@@ -2,7 +2,7 @@ import ErrorResponse from './errorResponse.js';
 import { accountByCode, ensureChart, CODES } from './chartOfAccounts.js';
 import { postEntry } from './ledger.js';
 import { orderLabel } from './orderPosting.js';
-import { costsFor } from './courierCosts.js';
+import { costsFor, LEFTOVER_KEPT_LABEL } from './courierCosts.js';
 import { toPaisa } from './money.js';
 import { JOURNAL_SOURCES, ORDER_STATUS } from './constants.js';
 import { isCounterSale } from '../models/Order.js';
@@ -45,6 +45,36 @@ const assertRefundable = order => {
 };
 
 /**
+ * How an exchange's agreed (or usual) delivery charge was met, for the order screen — only for a replacement whose charge was
+ * booked at creation (`courierCosts.exchange`); anything older, and every refund, gets null and reads as before. What the
+ * customer's old order left over (its credit above this order's price) counts toward the charge first; the rest they pay
+ * directly (a swap) or on the COD (item came back first). Display only: nothing here posts or changes a figure.
+ */
+const exchangeChargeOf = (order, costs) => {
+  if (!order.courierCosts?.exchange || !order.courierCosts.settledAt) return null;
+  const lines = order.courierCosts.lines || [];
+  const chargePaisa = costs.totalPaisa;
+  const creditInPaisa = (order.customerMoney || [])
+    .filter(m => m.kind === 'transfer-in')
+    .reduce((sum, m) => sum + m.amountPaisa, 0);
+  // A leftover the shop chose to keep (swap) is not the customer's any more: it does not count toward the charge.
+  const leftoverKeptPaisa = (order.customerMoney || [])
+    .filter(m => m.kind === 'kept' && m.accountName === LEFTOVER_KEPT_LABEL)
+    .reduce((sum, m) => sum + m.amountPaisa, 0);
+  const fromCreditPaisa = Math.min(
+    chargePaisa,
+    Math.max(0, creditInPaisa - toPaisa(order.total) - leftoverKeptPaisa)
+  );
+  return {
+    chargePaisa,
+    agreed: lines.some(l => l.source === 'agreed'),
+    fromCreditPaisa,
+    paidDirectPaisa: chargePaisa - fromCreditPaisa,
+    leftoverKeptPaisa
+  };
+};
+
+/**
  * What a refund would pay back and why: everything the customer paid, less the courier's costs for the parcels
  * (utils/courierCosts.js) — the delivery charge and the COD tax, and the pickup when WE booked it on our courier.
  * `isFinal` is false until PostEx has billed every parcel; the payout waits for it (or an admin pays early).
@@ -75,6 +105,7 @@ export const refundQuote = async (order, { returnBy } = {}) => {
     .filter(m => m.kind === 'shipping')
     .reduce((sum, m) => sum + m.amountPaisa, 0);
   return {
+    exchangeCharge: exchangeChargeOf(order, costs),
     paidPaisa,
     sharePaisa,
     lines: costs.lines,

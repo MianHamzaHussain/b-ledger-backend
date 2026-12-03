@@ -6,7 +6,8 @@ import ErrorResponse from './errorResponse.js';
 import { accountByCode, ensureChart, CODES } from './chartOfAccounts.js';
 import { postEntry, reverseEntry } from './ledger.js';
 import { computeRemittance, orderLabel } from './orderPosting.js';
-import { toPaisa } from './money.js';
+import { fromPaisa, toPaisa } from './money.js';
+import { logActivity } from './orderActivity.js';
 import { EXCHANGE_COST_RULE, JOURNAL_SOURCES, ORDER_STATUS } from './constants.js';
 
 /**
@@ -523,6 +524,73 @@ export const applyExchangeKeep = async (replacement, keep, userId) => {
   // Saving re-derives the COD: the credit is now smaller by the costs, so the customer's COD is bigger.
   await replacement.save();
   return replacement;
+};
+
+/** The `kept` row a swap's leftover credit is saved as — also how the quote finds it. */
+export const LEFTOVER_KEPT_LABEL = 'Leftover credit kept by the shop';
+
+/**
+ * A swap whose old order left more than the new one costs, where the shop keeps that leftover (it was the first parcel's
+ * delivery charge, not the customer's money): Dr Advances / Cr Delivery charged to customers, and a `kept` row so the order's
+ * held money is the new total exactly and nothing is owed back. Being a `kept` row, `undoExchangeCosts` releases it
+ * together with the delivery charge when the replacement is cancelled or sent back.
+ */
+export const keepLeftoverCredit = async (replacement, { leftoverPaisa, fromNumber, userId }) => {
+  if (!(leftoverPaisa > 0)) return replacement;
+  await ensureChart(replacement.business);
+  const label = `${orderLabel(replacement)} · ${replacement.customerName}`;
+  const entry = await postEntry({
+    business: replacement.business,
+    memo: `Exchange — leftover credit kept by the shop (from #${fromNumber}) — ${label}`,
+    source: { kind: JOURNAL_SOURCES.ORDER, ref: String(replacement._id) },
+    lines: [
+      {
+        account: (await accountByCode(replacement.business, CODES.CUSTOMER_ADVANCES))._id,
+        label,
+        debitPaisa: leftoverPaisa
+      },
+      {
+        account: (await accountByCode(replacement.business, CODES.DELIVERY_INCOME))._id,
+        label,
+        creditPaisa: leftoverPaisa
+      }
+    ],
+    userId
+  });
+  replacement.customerMoney.push({
+    kind: 'kept',
+    amountPaisa: leftoverPaisa,
+    accountName: LEFTOVER_KEPT_LABEL,
+    date: new Date(),
+    entry: entry._id,
+    by: userId
+  });
+  logActivity(
+    replacement,
+    { id: userId },
+    {
+      kind: 'cost',
+      text: `Rs ${fromPaisa(leftoverPaisa).toLocaleString('en-PK')} left over from #${fromNumber} kept by the shop`
+    }
+  );
+  await replacement.save();
+  return replacement;
+};
+
+/**
+ * A replacement that never reached the customer gives back a leftover the shop kept. `undoExchangeCosts` already does it when
+ * a delivery charge was kept too; this covers the case where nothing else was (the usual charge with no known estimate), so
+ * the customer's leftover is never kept for a parcel that did not go.
+ */
+export const releaseLeftoverCredit = async (order, userId) => {
+  const rows = order.customerMoney.filter(
+    m => m.kind === 'kept' && m.accountName === LEFTOVER_KEPT_LABEL && m.entry
+  );
+  for (const id of new Set(rows.map(m => String(m.entry)))) {
+    // eslint-disable-next-line no-await-in-loop
+    await reverseEntry(id, { userId, memo: 'Exchange not completed — leftover credit released' });
+  }
+  if (rows.length) order.customerMoney = order.customerMoney.filter(m => !rows.includes(m));
 };
 
 /**

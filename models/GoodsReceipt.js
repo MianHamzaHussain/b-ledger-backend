@@ -45,6 +45,30 @@ const ReturnSchema = new mongoose.Schema(
 );
 
 /**
+ * A price correction: the supplier's per-piece price on some lines was wrong. Stock never moves; the supplier's bill does, by
+ * the difference on the pieces we kept, and the entry splits it between what is still on the shelf and what is already gone.
+ */
+const CorrectionSchema = new mongoose.Schema(
+  {
+    at: { type: Date, default: Date.now },
+    reason: { type: String, required: true, trim: true, maxlength: 300 },
+    lines: [
+      {
+        line: { type: mongoose.Schema.ObjectId, required: true },
+        fromPaisa: { type: Number, required: true, min: 0 },
+        toPaisa: { type: Number, required: true, min: 0 },
+        _id: false
+      }
+    ],
+    /** What the supplier's bill moved by (paisa, signed): the difference on the pieces we kept. */
+    differencePaisa: { type: Number, required: true },
+    entry: { type: mongoose.Schema.ObjectId, ref: 'JournalEntry', required: true },
+    by: { type: mongoose.Schema.ObjectId, ref: 'User' }
+  },
+  { _id: true }
+);
+
+/**
  * Finished goods delivered by a supplier and bought outright: stock goes up, the
  * supplier is owed (or paid on the spot), and unsold pieces can be sent back. No
  * purchase-order step — it records what actually arrived.
@@ -83,6 +107,8 @@ const GoodsReceiptSchema = new mongoose.Schema(
     paidFrom: { type: String },
 
     returns: { type: [ReturnSchema], default: [] },
+    /** Price corrections, oldest first — the lines' `unitCostPaisa` already carries the latest. */
+    corrections: { type: [CorrectionSchema], default: [] },
 
     /** The bill (and any payment) posted when it arrived. */
     receiveEntry: { type: mongoose.Schema.ObjectId, ref: 'JournalEntry' },
