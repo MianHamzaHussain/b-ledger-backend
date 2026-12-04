@@ -18,7 +18,7 @@ import JournalEntry from '../models/JournalEntry.js';
 import CourierPayment from '../models/CourierPayment.js';
 import PeriodLock from '../models/PeriodLock.js';
 import { accountByCode, CODES } from '../utils/chartOfAccounts.js';
-import { accountBalance, reverseEntry } from '../utils/ledger.js';
+import { accountBalance, postEntry, reverseEntry } from '../utils/ledger.js';
 import { createOrder, updateOrderStatus } from '../controllers/orderController.js';
 import { saveConnection } from '../controllers/courierConnectionController.js';
 import { orderCreateSchema, orderStatusSchema } from '../schemas/orders.js';
@@ -27,6 +27,7 @@ import { clearTcsSessions } from '../utils/couriers/tcs.js';
 import { encryptSecret } from '../utils/secretBox.js';
 import { recordTcsPayouts, tcsPayoutDeps, undoTcsPayment } from '../utils/tcsPayouts.js';
 import { canReverseInBooks } from '../utils/khataReverse.js';
+import { courierWalletParcels } from '../utils/courierWalletStatement.js';
 import { JOURNAL_SOURCES } from '../utils/constants.js';
 import fs from 'node:fs';
 import { parseTcsStatement } from '../utils/couriers/tcsStatement.js';
@@ -235,17 +236,13 @@ test('P3 billed but not paid: only the charge posts, the COD waits and is asked 
   await run(soon);
   assert.equal(asked.length, 1, 'not asked again within 3 hours');
   // The charge is done; TCS pays later → the COD part follows.
-  table(cn, row(cn, { paid: true, delivery: 186, salesTax: 29.9 }));
+  fakeTcs({ [cn]: row(cn, { paid: true, delivery: 186, salesTax: 29.9 }) });
   await Order.updateOne({ _id: id }, { $unset: { 'courierBooking.tcsCheckedAt': 1 } });
   await run();
   assert.equal((await Order.findById(id)).paymentStatus, 'paid');
   assert.equal(await bal(ctx, CODES.COD_RECEIVABLE), 12000);
   assert.equal(await bal(ctx, CODES.DELIVERY_CHARGES), 21590, 'the charge is not booked twice');
 });
-function table(cn, r) {
-  const t = { [cn]: r };
-  fakeTcs(t);
-}
 
 test('P4 a returned parcel billed: return charges and the wallet, the order’s return charge set, no COD part', async () => {
   const ctx = await setup();
@@ -529,17 +526,25 @@ test('S3 a parcel a courier invoice paid into a bank still waits with its own se
   const ctx = await setup();
   const cn = rowOf('756');
   const { id } = await place(ctx, 600000, { cn });
-  const invoice = await JournalEntry.create({
+  // A real courier-invoice entry: the COD came into Cash, not onto TCS's wallet.
+  const [cash, receivable] = await Promise.all([
+    accountByCode(ctx.biz._id, CODES.CASH),
+    accountByCode(ctx.biz._id, CODES.COD_RECEIVABLE)
+  ]);
+  const invoice = await postEntry({
     business: ctx.biz._id,
     date: new Date(),
-    memo: 'courier invoice',
+    memo: 'TCS invoice paid into cash',
     source: { kind: JOURNAL_SOURCES.COURIER_INVOICE },
-    lines: [],
-    createdBy: userId
-  }).catch(() => null);
+    lines: [
+      { account: cash._id, debitPaisa: 576000 },
+      { account: receivable._id, party: ctx.courier._id, creditPaisa: 576000 }
+    ],
+    userId
+  });
   await Order.updateOne(
     { _id: id },
-    { $set: { paymentStatus: 'paid', courierSettlement: invoice?._id ?? ctx.biz._id } }
+    { $set: { paymentStatus: 'paid', courierSettlement: invoice._id } }
   );
   const plan = await previewTcsStatement({
     business: ctx.biz._id,
@@ -549,4 +554,23 @@ test('S3 a parcel a courier invoice paid into a bank still waits with its own se
   const cod = plan.rows.find(r => r.tracking === cn && r.part === 'cod');
   assert.equal(cod.outcome, 'pending');
   assert.match(cod.reason, /Already recorded as paid by a courier invoice/);
+});
+
+test('W1 the wallet tags a parcel recorded from TCS’s figures, and shows the statement number once a statement finishes it', async () => {
+  const ctx = await setup();
+  const cn = rowOf('756');
+  await place(ctx, 600000, { cn });
+  fakeTcs({ [cn]: row(cn, { paid: true }) });
+  await run();
+  const wallet = await walletOf(ctx);
+  const before = await courierWalletParcels(ctx.biz._id, wallet);
+  const paid = before.rows.find(r => r.kind === 'paid');
+  assert.equal(paid.fromTcs, true);
+  assert.equal(paid.receipt, null);
+
+  await addStatement(ctx);
+  const after = await courierWalletParcels(ctx.biz._id, wallet);
+  const settled = after.rows.find(r => r.kind === 'paid');
+  assert.equal(settled.fromTcs, false);
+  assert.equal(settled.receipt, statement.invoiceNumber);
 });
