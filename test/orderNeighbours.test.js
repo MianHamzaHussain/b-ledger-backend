@@ -252,6 +252,11 @@ test('N9 the cursor walk uses the new index and reads a handful of documents', a
   }
   await Order.collection.insertMany(docs);
   const mid = docs[150];
+  // The index exists (built at boot from the schema).
+  const names = (await Order.collection.indexes()).map(i => i.name);
+  assert.ok(names.includes('business_1_createdAt_-1__id_-1'), names.join(', '));
+  // Through it, the cursor walk reads a handful of documents and needs no in-memory sort. Hinted, so the check does not
+  // depend on which of two usable indexes the planner happens to try first under load (it once chose the older one).
   const plan = await Order.find({
     $and: [
       { business: biz._id },
@@ -264,11 +269,18 @@ test('N9 the cursor walk uses the new index and reads a handful of documents', a
     ]
   })
     .sort({ createdAt: -1, _id: -1 })
+    .hint({ business: 1, createdAt: -1, _id: -1 })
     .limit(1)
     .select('_id orderNumber')
     .lean()
     .explain('executionStats');
-  assert.match(JSON.stringify(plan.queryPlanner.winningPlan), /business_1_createdAt_-1__id_-1/);
+  const winning = JSON.stringify(plan.queryPlanner.winningPlan);
+  assert.match(winning, /business_1_createdAt_-1__id_-1/);
+  assert.doesNotMatch(
+    winning,
+    /"stage":"SORT"/,
+    'the index gives the order; nothing is sorted in memory'
+  );
   assert.ok(
     plan.executionStats.totalDocsExamined <= 5,
     `examined ${plan.executionStats.totalDocsExamined}`
