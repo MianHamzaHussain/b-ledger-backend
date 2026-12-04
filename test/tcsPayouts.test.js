@@ -343,8 +343,8 @@ test('P8 several payout days make one entry each; a day in a locked week goes on
   await run();
   const entries = await JournalEntry.find({ 'source.kind': JOURNAL_SOURCES.COURIER_PAYMENT });
   assert.equal(entries.length, 2);
-  assert.ok(entries.some(e => /^TCS payment 3 Dec/.test(e.memo)));
-  const late = entries.find(e => /^TCS payment 10 Nov/.test(e.memo));
+  assert.ok(entries.some(e => e.memo.startsWith('TCS payment 3 Dec')));
+  const late = entries.find(e => e.memo.startsWith('TCS payment 10 Nov'));
   assert.match(late.memo, /books locked through/);
   assert.ok(late.date > new Date(Date.UTC(2026, 10, 15, 18, 59, 59)));
 });
