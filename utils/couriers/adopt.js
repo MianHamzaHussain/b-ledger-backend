@@ -2,6 +2,7 @@ import Order from '../../models/Order.js';
 import logger from '../logger.js';
 import { normalizePhone } from '../phone.js';
 import { ORDER_STATUS } from '../constants.js';
+import { cityMatchKey } from '../cities.js';
 import { adapterFor } from './index.js';
 
 /**
@@ -15,13 +16,16 @@ import { adapterFor } from './index.js';
  *
  * Why it is strict: a wrong match would mark the wrong order delivered and post its sale and stock. So the
  * number must be the courier's, on no other order, typed on only one order, with the same amount and (when
- * the courier sends one) the same phone. Anything else is left alone, with the reason kept on the order.
+ * the courier sends one) the same phone — for TCS, which sends neither, the same city and a fitting booking day. Anything else is left alone, with the reason kept on the order.
  * A number that was not taken over is tried again at most once an hour.
  */
 const RETRY_MS = 60 * 60 * 1000;
 const BATCH = 20;
 const PER_RUN = 300;
-const ADOPTABLE = new Set(['postex']);
+const ADOPTABLE = new Set(['postex', 'tcs']);
+/** TCS books a parcel a day or two either side of the order being taken or sent. */
+const BOOKED_BEFORE_DAYS = 1;
+const BOOKED_AFTER_DAYS = 3;
 
 const sameMoney = (a, b) => Math.abs(Number(a) - Number(b)) <= 1;
 
@@ -55,6 +59,52 @@ export const judgeParcel = (order, parcel, { others = 0, typedOn = 1 } = {}) => 
   const theirs = normalizePhone(parcel.customerPhone);
   if (theirs && !phonesOf(order).includes(theirs)) {
     return { ok: false, reason: 'The courier has a different phone number for this parcel' };
+  }
+  return { ok: true };
+};
+
+const dayNumber = day => Date.parse(`${day}T00:00:00Z`) / 86_400_000;
+/** The Pakistan day an instant falls on (UTC+5, no daylight saving). */
+const pakistanDayOf = at =>
+  new Date(new Date(at).getTime() + 5 * 3_600_000).toISOString().slice(0, 10);
+
+/**
+ * The same question for TCS. Its tracking carries no amount or phone, so a typed number is matched on what it does carry:
+ * the order number when TCS has it as its reference (an app booking), otherwise **the city it is going to and the day it
+ * was booked**. TCS's `shipper` and `consignee` are names and are never read.
+ */
+export const judgeTcsParcel = (order, parcel, { others = 0, typedOn = 1 } = {}) => {
+  if (!parcel?.trackingNumber)
+    return { ok: false, reason: 'The courier does not know this tracking number' };
+  if (others > 0) return { ok: false, reason: 'This parcel is already attached to another order' };
+  if (typedOn > 1)
+    return { ok: false, reason: 'The same tracking number is typed on more than one order' };
+  if (parcel.orderRefNumber && String(parcel.orderRefNumber).trim() === String(order.orderNumber)) {
+    return { ok: true };
+  }
+  if (
+    parcel.destination &&
+    order.city &&
+    cityMatchKey(parcel.destination) !== cityMatchKey(order.city)
+  ) {
+    return {
+      ok: false,
+      reason: `TCS is sending this parcel to ${parcel.destination}, the order is for ${order.city}`
+    };
+  }
+  const orderDay = order.orderDay ?? (order.createdAt ? pakistanDayOf(order.createdAt) : null);
+  const sentDay = order.dispatchedAt ? pakistanDayOf(order.dispatchedAt) : orderDay;
+  if (parcel.bookedOn && orderDay) {
+    const booked = dayNumber(parcel.bookedOn);
+    if (
+      booked < dayNumber(orderDay) - BOOKED_BEFORE_DAYS ||
+      booked > dayNumber(sentDay ?? orderDay) + BOOKED_AFTER_DAYS
+    ) {
+      return {
+        ok: false,
+        reason: `TCS booked this parcel on ${parcel.bookedOn}, which does not fit this order (taken ${orderDay})`
+      };
+    }
   }
   return { ok: true };
 };
@@ -131,7 +181,8 @@ export const adoptTypedParcels = async ({ business = null } = {}) => {
       for (const o of group) {
         tally.checked += 1;
         const number = numberOf(o);
-        const verdict = judgeParcel(o, parcels.get(number), {
+        const judge = provider === 'tcs' ? judgeTcsParcel : judgeParcel;
+        const verdict = judge(o, parcels.get(number), {
           others: takenCount.get(number) ?? 0,
           typedOn: typed.get(number)
         });
