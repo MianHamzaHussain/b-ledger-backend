@@ -262,9 +262,23 @@ test('the journey is read in time order whichever way the courier lists it', () 
   assert.equal(phaseOf(again), 'on-route');
 });
 
-test('TCS keeps its own word rules until its codes are known', () => {
+test('TCS is read from its delivery codes first, its scan words second', () => {
   assert.equal(phaseOf({ status: 'Arrived at TCS Facility' }, 'tcs'), 'at-warehouse');
   assert.equal(phaseOf({ status: 'Delivered' }, 'tcs'), 'delivered');
+  // A code beats the words: RO is on its way back even when the newest scan says "Out For Delivery".
+  assert.equal(
+    phaseOf(
+      {
+        status: 'Out For Delivery',
+        history: [
+          { code: 'RO', message: 'Returned To TCS Origin' },
+          { code: '', message: 'Out For Delivery' }
+        ]
+      },
+      'tcs'
+    ),
+    'returning'
+  );
 });
 
 test('PostEx’s own time is kept on every step, whichever field it arrives in', () => {

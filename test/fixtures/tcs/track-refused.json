@@ -1,0 +1,79 @@
+{
+  "shipmentinfo": [
+    {
+      "consignmentno": "774888727802",
+      "bookingdate": "Dec 02, 2026",
+      "shipper": "<scrubbed>",
+      "consignee": "<scrubbed>",
+      "origin": "FAISALABAD",
+      "origincountry": "PAK",
+      "destination": "KARACHI",
+      "destinationcountry": "PAK",
+      "referenceno": "ABGEEN"
+    }
+  ],
+  "deliveryinfo": [
+    {
+      "consignmentno": "774888727802",
+      "station": "KARACHI",
+      "datetime": "Friday Dec 04, 2026 11:59",
+      "recievedby": null,
+      "status": "Receiver Refused To Accept Shipment",
+      "code": "RD",
+      "allowshow": "Y"
+    }
+  ],
+  "checkpoints": [
+    {
+      "consignmentno": "774888727802",
+      "datetime": "Friday Dec 04, 2026 11:59",
+      "recievedby": null,
+      "status": "Recipient refused to accept (For further info, please contact Customer Services via 021-111-123-456 or email customerservices@tcs.com.pk)"
+    },
+    {
+      "consignmentno": "774888727802",
+      "datetime": "Friday Dec 04, 2026 09:56",
+      "recievedby": null,
+      "status": "Out For Delivery"
+    },
+    {
+      "consignmentno": "774888727802",
+      "datetime": "Friday Dec 4, 2026 09:13",
+      "recievedby": "<scrubbed>",
+      "status": "Arrived at TCS Facility"
+    },
+    {
+      "consignmentno": "774888727802",
+      "datetime": "Friday Dec 4, 2026 07:34",
+      "recievedby": "<scrubbed>",
+      "status": "Departed From TCS Facility"
+    },
+    {
+      "consignmentno": "774888727802",
+      "datetime": "Friday Dec 4, 2026 07:02",
+      "recievedby": "<scrubbed>",
+      "status": "Arrived at TCS Facility"
+    },
+    {
+      "consignmentno": "774888727802",
+      "datetime": "Wednesday Dec 2, 2026 20:29",
+      "recievedby": "<scrubbed>",
+      "status": "Departed From TCS Facility"
+    },
+    {
+      "consignmentno": "774888727802",
+      "datetime": "Wednesday Dec 2, 2026 20:05",
+      "recievedby": "<scrubbed>",
+      "status": "Arrived at TCS Facility"
+    },
+    {
+      "consignmentno": "774888727802",
+      "datetime": "Wednesday Dec 2, 2026 18:38",
+      "recievedby": "<scrubbed>",
+      "status": "Shipment Picked Up"
+    }
+  ],
+  "shipmentsummary": "Dear Customer\nDelivery attempted on the address but remains undelivered due to Order Cancelled.",
+  "message": "SUCCESS",
+  "traceid": "9f8518d3-89a9-4b14-8629-4af5dc5aa770"
+}

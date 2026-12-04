@@ -211,5 +211,11 @@ export const courierWalletParcelsQuerySchema = courierWalletQuerySchema.extend({
 /** Which courier a receipt (or the list of receipts) is for. */
 export const courierReceiptQuerySchema = z.object({
   business,
-  courier: objectId('Choose the courier')
+  courier: objectId('Choose the courier'),
+  // TCS only: what to do with TCS's extra 2 % non-filer tax, and whether this business books the statement's own charges.
+  taxChoice: z.enum(['owed', 'advance', 'cost']).default('owed'),
+  statementCharges: z
+    .enum(['true', 'false'])
+    .default('false')
+    .transform(v => v === 'true')
 });

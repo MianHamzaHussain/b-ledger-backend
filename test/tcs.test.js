@@ -1,6 +1,7 @@
 import { test, before, after, afterEach, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import { PDFDocument } from 'pdf-lib';
 import {
   connect,
@@ -12,19 +13,27 @@ import {
   userId
 } from './helpers/db.js';
 import Party from '../models/Party.js';
+import Notification from '../models/Notification.js';
 import { saveConnection, getConnection } from '../controllers/courierConnectionController.js';
 import { courierConnectionSchema } from '../schemas/parties.js';
-import { adapterFor, courierDeps } from '../utils/couriers/index.js';
-import { createTcs, clearTcsSessions, splitName, addressLines } from '../utils/couriers/tcs.js';
+import { adapterFor, courierDeps, PROVIDER_FORMS } from '../utils/couriers/index.js';
+import {
+  createTcs,
+  clearTcsSessions,
+  normalizeTracking,
+  trackingTime
+} from '../utils/couriers/tcs.js';
 import { CourierError } from '../utils/couriers/courierError.js';
-import { parcelFor } from '../utils/couriers/booking.js';
 import { phaseOf, PHASES } from '../utils/couriers/statusWords.js';
-import { readStatus } from '../utils/courierSync.js';
+import { warnTcsExpiry, accountKeyOf } from '../utils/couriers/tcsConnection.js';
+import { createCourier } from '../utils/couriers/setup.js';
+import { encryptSecret } from '../utils/secretBox.js';
 
 /**
- * TCS is built from its API guide and has not met the live service yet, so these tests pin what the guide
- * says: the two-step sign-in (once per expiry), the fields a booking carries, how TCS's tracking words
- * become ours, and that sign-in details are saved encrypted, never shown again, and never in a message.
+ * TCS, from what the live service and its test service really answered (the saved, scrubbed replies in test/fixtures/tcs):
+ * the stage of a parcel from its delivery codes, the charge TCS has billed, booking that only counts with a 12-digit number,
+ * a token that stops working, and the rules about the test service and a TCS account shared by several businesses. A fake
+ * TCS stands in for the network, so nothing here can reach the real service or book a real parcel.
  */
 before(connect);
 after(disconnect);
@@ -36,13 +45,15 @@ afterEach(async () => {
 
 process.env.COURIER_SECRET_KEY = crypto.randomBytes(32).toString('hex');
 const admin = { id: userId, role: { fullAccess: true } };
-const CREDS = {
-  clientId: '205659',
-  clientSecret: 'S3cr3t-client',
-  username: 'shopuser',
-  password: 'P@ss-word-1'
-};
+
+const fixture = name =>
+  JSON.parse(fs.readFileSync(new URL(`./fixtures/tcs/${name}.json`, import.meta.url), 'utf8'));
+const jwt = exp =>
+  `${Buffer.from('{"alg":"none"}').toString('base64url')}.${Buffer.from(JSON.stringify({ exp })).toString('base64url')}.sig`;
+const EXP = Math.floor(Date.now() / 1000) + 3 * 365 * 24 * 3600;
+const CREDS = { bearer: jwt(EXP), username: 'shopuser', password: 'P@ss-word-1' };
 const token = JSON.stringify(CREDS);
+const ACCOUNT = 'TEST00001';
 
 const reply = (body, status = 200, type = 'application/json') =>
   new Response(typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body), {
@@ -50,452 +61,455 @@ const reply = (body, status = 200, type = 'application/json') =>
     headers: { 'Content-Type': type }
   });
 
-const COST_CENTERS = [
-  {
-    costcentercode: '001 - LHR',
-    costcentercity: 'LAHORE',
-    costcentername: 'Shop Lahore',
-    phoneno: '03447274889',
-    pickupaddress: 'Agrics Town, Raiwind Road, Lahore'
-  }
-];
+// A pickup point in Karachi with an 11-digit phone, so a booking can be made (the saved reply scrubs the phone).
+const PICKUP = {
+  costcentercode: '00090',
+  costcentercity: 'KARACHI',
+  costcentername: 'Shop Karachi',
+  phoneno: '03001234567',
+  pickupaddress: 'Shop 1, Saddar, Karachi'
+};
 
-/** A fake TCS: signs in, lists cities and cost centers, books, tracks, prints. */
+/** A fake TCS. `tracks` / `pays` map a consignment number to a saved reply. */
 const fakeTcs = ({
-  expiry = new Date(Date.now() + 3600_000).toISOString(),
-  badClient,
-  bookError,
-  rejectOnce,
-  tracking = {},
-  paid = []
+  tracks = {},
+  pays = {},
+  book = fixture('book-ok'),
+  cancel = fixture('cancel-ok'),
+  authStatus = 200,
+  trackStatus = 200,
+  costCenters = [PICKUP]
 } = {}) => {
   const calls = [];
-  let rejected = false;
   courierDeps.fetchImpl = async (url, init = {}) => {
     const u = new URL(String(url));
-    const call = {
+    calls.push({
       path: u.pathname,
       query: Object.fromEntries(u.searchParams),
-      method: init.method,
       auth: init.headers?.Authorization,
       body: init.body ? JSON.parse(init.body) : undefined
-    };
-    calls.push(call);
-    if (u.pathname === '/auth/api/auth') {
-      if (badClient) return reply({ result: null, status: false, code: '401' }, 401);
-      return reply({ result: { accessToken: 'bearer-1', expiry }, status: true, code: '0200' });
-    }
+    });
     if (u.pathname === '/ecom/api/authentication/token') {
-      return reply({ accesstoken: 'access-1', expiry, message: 'success' });
-    }
-    if (rejectOnce && !rejected && u.pathname !== '/ecom/api/setup/citylistbycountry') {
-      rejected = true;
-      return reply({ code: 401, message: 'Invalid Bearer token', status: 'UnAuthorized' }, 401);
-    }
-    if (u.pathname === '/ecom/api/setup/citylistbycountry') {
+      if (authStatus !== 200) return reply({ message: 'Invalid Bearer token' }, authStatus);
       return reply({
-        message: 'SUCCESS',
-        data: [
-          { citycode: 'KHI', cityname: 'KARACHI' },
-          { citycode: 'LHE', cityname: 'LAHORE' }
-        ]
+        accesstoken: `access-${calls.length}`,
+        expiry: new Date(Date.now() + 3600_000).toISOString(),
+        message: 'success'
       });
     }
-    if (u.pathname === '/ecom/inquiry/costcenterinquiry') {
-      return reply({ detail: COST_CENTERS, message: 'success' });
+    if (u.pathname === '/ecom/api/setup/citylistbycountry') return reply(fixture('cities'));
+    if (u.pathname === '/ecom/api/inquiry/costcenterinquiry') {
+      return reply({ detail: costCenters, message: 'success' });
     }
-    if (u.pathname === '/ecom/api/booking/create') {
-      if (bookError) return reply({ error: [{ errorname: bookError }], message: 'Summary' }, 400);
-      return reply({
-        response: 'SUCCESS',
-        consignmentNo: '99210301520',
-        code: '200',
-        status: true
-      });
-    }
-    if (u.pathname === '/ecom/api/booking/cancel') {
-      return reply({ message: 'SUCCESS', traceid: 'x' });
-    }
+    if (u.pathname === '/ecom/api/booking/create') return reply(book);
+    if (u.pathname === '/ecom/api/booking/cancel') return reply(cancel);
     if (u.pathname === '/tracking/api/Tracking/GetDynamicTrackDetail') {
-      const t = tracking[call.query.consignee];
-      return reply(
-        t ?? {
-          shipmentinfo: null,
-          deliveryinfo: null,
-          message: 'FAIL',
-          shipmentsummary: 'No Data Found/Invalid CN'
-        }
-      );
+      if (trackStatus !== 200) return reply({ message: 'Invalid Bearer token' }, trackStatus);
+      return reply(tracks[u.searchParams.get('consignee')] ?? { message: 'No record' });
+    }
+    if (u.pathname === '/ecom/api/Payment/status') {
+      return reply(pays[u.searchParams.get('cnno')] ?? { detail: null, message: 'Invalid CN' });
     }
     if (u.pathname === '/ecom/api/print/label') {
       const doc = await PDFDocument.create();
       doc.addPage();
       return reply(Buffer.from(await doc.save()), 200, 'application/pdf');
     }
-    if (u.pathname === '/ecom/api/Payment/status') {
-      const yes = paid.includes(call.query.consignmentno);
-      return reply({
-        detail: [{ 'payment status': yes ? 'Y' : 'N', 'payment date': yes ? '16/09/2024' : null }],
-        message: 'SUCCESS'
-      });
-    }
-    return reply({}, 404);
+    return reply({ message: 'unexpected' }, 404);
   };
   return calls;
 };
 
-const adapter = (extra = {}) =>
-  createTcs({
-    token,
-    account: '04011K1',
-    fetchImpl: (...a) => courierDeps.fetchImpl(...a),
-    ...extra
-  });
+const tcs = (extra = {}) =>
+  createTcs({ token, account: ACCOUNT, fetchImpl: courierDeps.fetchImpl, ...extra });
 
-const parcel = {
-  orderRefNumber: '1042',
-  invoicePayment: 5200,
-  orderDetail: 'Lawn Suit (M) x2',
-  customerName: 'Sana Khan',
-  customerPhone: '03001234567',
-  deliveryAddress: 'House 5, Gulberg, Lahore',
-  transactionNotes: 'Gift pack',
-  cityName: 'LAHORE',
-  items: 2,
-  pickupAddressCode: '001 - LHR'
+// ── stages, from the codes ────────────────────────────────────────────────────────────────────────
+
+const phase = name => phaseOf(normalizeTracking(fixture(name), '1'), 'tcs');
+
+test('a parcel’s stage comes from TCS’s delivery codes, then its scan words', () => {
+  assert.equal(phase('track-delivered'), PHASES.DELIVERED);
+  assert.equal(phase('track-returned'), PHASES.RETURNED);
+  assert.equal(phase('track-bad-address'), PHASES.ATTEMPT_FAILED);
+  assert.equal(
+    phase('track-in-transit'),
+    PHASES.AT_WAREHOUSE,
+    'nothing attempted: the newest scan "Arrived at TCS Facility"'
+  );
+});
+
+test('returning is sticky: later "Out For Delivery" scans do not undo RO', () => {
+  const json = fixture('track-returning');
+  const record = normalizeTracking(json, '1');
+  assert.equal(phaseOf(record, 'tcs'), PHASES.RETURNING);
+  const flipped = {
+    ...record,
+    history: [
+      ...record.history,
+      { code: '', message: 'Out For Delivery', at: '2026-12-03T10:00:00.000Z' }
+    ]
+  };
+  assert.equal(phaseOf(flipped, 'tcs'), PHASES.RETURNING);
+  assert.notEqual(record.status, 'Returned', 'returning is not the final outcome');
+});
+
+test('a refused parcel (RD) is a failed try, not "returning"; an unknown word is unknown, in TCS’s words', () => {
+  const refused = normalizeTracking(fixture('track-refused'), '1');
+  assert.equal(phaseOf(refused, 'tcs'), PHASES.ATTEMPT_FAILED);
+  assert.match(refused.history.at(-1).message, /refused/i);
+  const odd = {
+    status: 'Shelved for audit',
+    history: [{ code: '', message: 'Shelved for audit', at: null }]
+  };
+  assert.equal(phaseOf(odd, 'tcs'), PHASES.UNKNOWN);
+});
+
+test('only OK and RS end a parcel: the status words the confirm step reads', () => {
+  assert.equal(normalizeTracking(fixture('track-delivered'), '1').status, 'Delivered');
+  assert.equal(normalizeTracking(fixture('track-returned'), '1').status, 'Returned');
+  assert.notEqual(normalizeTracking(fixture('track-returning'), '1').status, 'Returned');
+});
+
+// ── dates and privacy ─────────────────────────────────────────────────────────────────────────────
+
+test('both of TCS’s date formats are read as Pakistan time; an unreadable date keeps the step', () => {
+  assert.equal(trackingTime('Tuesday Dec 01, 2026 15:01'), '2026-12-01T10:01:00.000Z');
+  assert.equal(trackingTime('Wednesday Dec 2, 2026 22:52'), '2026-12-02T17:52:00.000Z');
+  assert.equal(trackingTime('someday'), null);
+  const record = normalizeTracking(
+    {
+      shipmentinfo: [{}],
+      deliveryinfo: [{ code: 'CN', status: 'Not home', datetime: 'whenever' }],
+      checkpoints: []
+    },
+    '1'
+  );
+  assert.equal(record.history.length, 1);
+  assert.equal(record.history[0].at, null);
+});
+
+test('nothing personal survives: no shipper or consignee details, signer, or TCS boilerplate', () => {
+  for (const name of [
+    'track-delivered',
+    'track-returned',
+    'track-returning',
+    'track-refused',
+    'track-bad-address'
+  ]) {
+    const text = JSON.stringify(normalizeTracking(fixture(name), '1'));
+    assert.doesNotMatch(
+      text,
+      /recievedby|"shipper|"consignee|signed by|customerservices|customer services/i,
+      name
+    );
+  }
+});
+
+// ── the charge ────────────────────────────────────────────────────────────────────────────────────
+
+test('the billed charge is delivery + OSA + sales tax — never the fuel field', async () => {
+  fakeTcs({
+    pays: { 1: fixture('pay-delivered'), 2: fixture('pay-returned'), 3: fixture('pay-not-billed') }
+  });
+  const api = tcs();
+  const delivered = await api.paymentStatus('1');
+  assert.equal(delivered.chargePaisa, 18600 + 2990, '186 + 29.90');
+  assert.notEqual(
+    delivered.chargePaisa,
+    18600 + 2990 + delivered.parts.fuel,
+    'the fuel line is a breakdown, not an extra'
+  );
+  assert.ok(delivered.parts.fuel > 0);
+  assert.equal((await api.paymentStatus('2')).chargePaisa, 37300 + 5980, '373 + 59.80');
+  assert.deepEqual(await api.paymentStatus('3'), {
+    billed: false,
+    settled: false,
+    settlementDate: null
+  });
+});
+
+test('a paid parcel: gross COD, the tax kept, and the payout time read as Pakistan time', async () => {
+  fakeTcs({ pays: { 1: fixture('pay-paid') } });
+  const paid = await tcs().paymentStatus('1');
+  assert.equal(paid.paid, true);
+  assert.equal(paid.amountPaidPaisa, 1150000);
+  assert.equal(paid.withholdingPaisa, 46000);
+  assert.equal(paid.paymentDate, '2026-11-10T10:48:00.000Z');
+});
+
+test('tracking a delivered parcel pre-fills its charge (fee + tax) from what TCS has billed', async () => {
+  fakeTcs({ tracks: { 1: fixture('track-delivered') }, pays: { 1: fixture('pay-delivered') } });
+  const seen = await tcs().track('1');
+  assert.equal(seen.status, 'Delivered');
+  assert.equal(seen.fee, 186);
+  assert.equal(seen.tax, 29.9);
+  fakeTcs({ tracks: { 1: fixture('track-delivered') } });
+  const unbilled = await tcs().track('1');
+  assert.equal(unbilled.fee, 0, 'not billed yet: blank, as today');
+});
+
+// ── booking, cancel, label ────────────────────────────────────────────────────────────────────────
+
+const PARCEL = {
+  customerName: 'Hina Khan',
+  customerPhone: '03001112222',
+  deliveryAddress: 'House 4, Gulberg',
+  cityName: 'Lahore',
+  invoicePayment: 6000,
+  orderDetail: 'Lawn suit (M) x1',
+  orderRefNumber: '0812',
+  items: 1,
+  pickupAddressCode: '00090'
 };
 
-test('signs in in two steps, and once for many calls until the token expires', async () => {
-  const calls = fakeTcs();
-  const api = adapter();
-  await api.cities();
-  await api.addresses();
-  const first = calls.filter(c => c.path === '/auth/api/auth');
-  const second = calls.filter(c => c.path === '/ecom/api/authentication/token');
-  assert.equal(first.length, 1);
-  assert.equal(second.length, 1);
-  assert.equal(first[0].query.clientid, CREDS.clientId);
-  assert.equal(second[0].query.username, CREDS.username);
-  assert.equal(second[0].auth, 'Bearer bearer-1', 'the second step carries the first token');
-  const later = calls.filter(c => c.path === '/ecom/api/setup/citylistbycountry');
-  assert.equal(later[0].auth, 'Bearer bearer-1');
-  assert.equal(later[0].query.accesstoken, 'access-1');
-});
-
-test('an expired token signs in again; a rejected one is retried once with a fresh sign-in', async () => {
-  let calls = fakeTcs({ expiry: new Date(Date.now() + 10_000).toISOString() });
-  await adapter().cities();
-  await adapter().cities();
-  assert.equal(
-    calls.filter(c => c.path === '/auth/api/auth').length,
-    2,
-    'already inside the early-refresh window'
-  );
-
-  clearTcsSessions();
-  calls = fakeTcs({ rejectOnce: true });
-  const names = await adapter().addresses();
-  assert.equal(names[0].addressCode, '001 - LHR');
-  assert.equal(calls.filter(c => c.path === '/auth/api/auth').length, 2);
-});
-
-test('a wrong client id says so in plain words and never repeats the secret', async () => {
-  fakeTcs({ badClient: true });
-  await assert.rejects(
-    () => adapter().cities(),
-    err => {
-      assert.ok(err instanceof CourierError);
-      assert.match(err.message, /client id and secret/);
-      assert.ok(!err.message.includes(CREDS.clientSecret));
-      assert.ok(!err.message.includes(CREDS.password));
-      return true;
+test('a booking needs a 12-digit consignment number: a FAILURE message on HTTP 200 is a refusal in words', async () => {
+  fakeTcs({
+    book: {
+      consignmentNo: null,
+      message: 'FAILURE: Given Origin is not matched with cost center origin'
     }
-  );
-  assert.throws(() => createTcs({ token: '' }), /no TCS sign-in details/);
-  assert.throws(() => createTcs({ token: JSON.stringify({ clientId: '1' }) }), /incomplete/);
+  });
+  await assert.rejects(tcs().createOrder(PARCEL), err => {
+    assert.ok(err instanceof CourierError);
+    assert.match(err.message, /pickup point does not match your city/);
+    return true;
+  });
+  fakeTcs({ book: { consignmentNo: null, message: 'Failure: Weight is required' } });
+  await assert.rejects(tcs().createOrder(PARCEL), /TCS says: Weight is required/);
+  fakeTcs({ book: { consignmentNo: '12345', message: 'SUCCESS' } });
+  await assert.rejects(tcs().createOrder(PARCEL), CourierError, 'a short number is not a booking');
 });
 
-test('cities are TCS’s own spellings and cost centers become pickup choices', async () => {
+test('a booking carries both city codes, the unit of measure and our order number', async () => {
+  const calls = fakeTcs();
+  const out = await tcs().createOrder(PARCEL);
+  assert.equal(out.trackingNumber, '173000200002');
+  const body = calls.find(c => c.path === '/ecom/api/booking/create').body;
+  assert.equal(body.shipperinfo.citycode, 'KHI');
+  assert.equal(body.consigneeinfo.citycode, 'LHE');
+  assert.equal(body.shipmentinfo.skus[0].uom, 'KG');
+  assert.equal(body.shipmentinfo.referenceno, '0812');
+  assert.equal(body.shipmentinfo.servicecode, 'O');
+  assert.ok(body.accesstoken, 'the booking is signed');
+});
+
+test('a city TCS does not list is refused before booking, with near names', async () => {
   fakeTcs();
-  const api = adapter();
-  assert.deepEqual(await api.cities(), ['KARACHI', 'LAHORE']);
-  assert.deepEqual(await api.addresses(), [
+  await assert.rejects(
+    tcs().createOrder({ ...PARCEL, cityName: 'Atlantis' }),
+    /does not list "Atlantis"/
+  );
+});
+
+test('cancel: SUCCESS and "No Record Founds" both end as cancelled; another failure is words', async () => {
+  fakeTcs();
+  await tcs().cancel('173000200002');
+  fakeTcs({ cancel: fixture('cancel-again') });
+  await tcs().cancel('173000200002');
+  fakeTcs({ cancel: { message: 'Failure: Already collected' } });
+  await assert.rejects(tcs().cancel('173000200002'), /Already collected/);
+});
+
+test('a label comes back as a PDF, with the connection’s label type', async () => {
+  const calls = fakeTcs();
+  const pdf = await tcs({ labelType: 3 }).airwayBill(['173000200002']);
+  assert.equal(pdf.subarray(0, 4).toString(), '%PDF');
+  assert.equal(calls.find(c => c.path === '/ecom/api/print/label').query.printtype, '3');
+});
+
+// ── sign-in ───────────────────────────────────────────────────────────────────────────────────────
+
+test('two connections with different tokens never share an accesstoken; identical ones do', async () => {
+  const calls = fakeTcs();
+  const signIns = () => calls.filter(c => c.path === '/ecom/api/authentication/token').length;
+  await tcs().addresses();
+  await tcs().addresses();
+  assert.equal(signIns(), 1, 'the same TCS account signs in once');
+  await createTcs({
+    token: JSON.stringify({ ...CREDS, bearer: jwt(EXP + 1) }),
+    account: ACCOUNT,
+    fetchImpl: courierDeps.fetchImpl
+  }).addresses();
+  assert.equal(signIns(), 2, 'a different token is a different sign-in');
+});
+
+test('bearer-only calls (tracking, payment status) do not sign in; no secret is in a message', async () => {
+  const calls = fakeTcs({ tracks: { 1: fixture('track-in-transit') } });
+  await tcs().track('1');
+  assert.equal(calls.filter(c => c.path === '/ecom/api/authentication/token').length, 0);
+  assert.match(calls[0].auth, /^Bearer /);
+  fakeTcs({ authStatus: 401 });
+  await assert.rejects(tcs().addresses(), err => {
+    assert.doesNotMatch(
+      err.message,
+      new RegExp(`${CREDS.password}|${CREDS.username}|${CREDS.bearer}`)
+    );
+    return true;
+  });
+});
+
+// ── the connection ────────────────────────────────────────────────────────────────────────────────
+
+async function connected(extra = {}, name = 'TCS') {
+  const biz = await makeBusiness({
+    name: `Biz ${Math.random().toString(36).slice(2, 7)}`,
+    ...extra
+  });
+  const party = await makeParty(biz._id, 'courier', { name });
+  await Party.updateOne(
+    { _id: party._id },
     {
-      addressCode: '001 - LHR',
-      address: 'Agrics Town, Raiwind Road, Lahore',
-      cityName: 'LAHORE',
-      contactPersonName: 'Shop Lahore'
-    }
-  ]);
-  await assert.rejects(() => adapter({ account: '' }).addresses(), /account number/);
-});
-
-test('a booking carries the shipper from the cost center, the consignee, COD and the documented limits', async () => {
-  const calls = fakeTcs();
-  const made = await adapter().createOrder(parcel);
-  assert.equal(made.trackingNumber, '99210301520');
-  const sent = calls.find(c => c.path === '/ecom/api/booking/create').body;
-  assert.equal(sent.accesstoken, 'access-1');
-  assert.equal(sent.shipperinfo.tcsaccount, '04011K1');
-  assert.equal(sent.shipperinfo.shippername, 'Shop Lahore');
-  assert.equal(sent.shipperinfo.mobile, '03447274889');
-  assert.equal(sent.shipperinfo.cityname, 'LAHORE');
-  assert.equal(sent.consigneeinfo.firstname, 'Sana');
-  assert.equal(sent.consigneeinfo.mobile, '03001234567');
-  assert.equal(sent.consigneeinfo.cityname, 'LAHORE');
-  assert.equal(sent.consigneeinfo.countrycode, 'PK');
-  assert.equal(sent.shipmentinfo.costcentercode, '001 - LHR');
-  assert.equal(sent.shipmentinfo.referenceno, '1042');
-  assert.equal(sent.shipmentinfo.servicecode, 'O');
-  assert.equal(sent.shipmentinfo.codamount, 5200);
-  assert.equal(sent.shipmentinfo.weightinkg, 0.5);
-  assert.equal(sent.shipmentinfo.pieces, 2);
-  assert.equal(sent.shipmentinfo.fragile, false);
-  assert.equal(sent.shipmentinfo.remarks, 'Gift pack');
-  assert.equal(sent.shipmentinfo.skus[0].unitprice, 2600);
-});
-
-test('a slip with brands (Round 19) reaches TCS cut to its 50 characters, brand first; the switch off sends the plain text', async () => {
-  const calls = fakeTcs();
-  // An order with two brands, as `buildLineItems` saves it — built into the parcel exactly as a real booking does.
-  const order = {
-    orderNumber: '1042',
-    codAmount: 5200,
-    customerName: 'Sana Khan',
-    contactNumber: '03001234567',
-    deliveryAddress: 'House 5, Gulberg, Lahore',
-    city: 'LAHORE',
-    items: [
-      {
-        productName: 'Embroidered Lawn Suit',
-        variantLabel: 'M',
-        quantity: 2,
-        brandName: 'Qam Style'
-      },
-      {
-        productName: 'Vitamin C Serum',
-        variantLabel: 'Default',
-        quantity: 1,
-        brandName: 'Glow Cosmetics'
+      $set: {
+        'integration.provider': 'tcs',
+        'integration.tokenEnc': encryptSecret(token),
+        'integration.hasToken': true,
+        'integration.isEnabled': true,
+        'integration.accountNumber': ACCOUNT,
+        'integration.accountKey': accountKeyOf(ACCOUNT, 'live'),
+        'integration.pickupAddressCode': '00090'
       }
-    ],
-    customWork: []
-  };
-  const branded = parcelFor(order, '001 - LHR', { courier: 'TCS', brands: true });
-  assert.equal(
-    branded.orderDetail,
-    'Qam Style: Embroidered Lawn Suit (M) x2 · Glow Cosmetics: Vitamin C Serum',
-    'the full text PostEx would print (it has room for 300)'
-  );
-
-  await adapter().createOrder(branded);
-  const sent = calls.find(c => c.path === '/ecom/api/booking/create').body;
-  assert.equal(sent.shipmentinfo.contentdesc, 'Qam Style: Embroidered Lawn Suit (M) x2 · Glow Cos');
-  assert.equal(
-    sent.shipmentinfo.contentdesc.length,
-    50,
-    'TCS gets 50 characters, cut where it falls'
-  );
-  assert.equal(sent.shipmentinfo.skus[0].description, sent.shipmentinfo.contentdesc);
-
-  // The business turned "Print the brand on the parcel" off: TCS gets the plain names, as before Round 19.
-  clearTcsSessions();
-  const plainCalls = fakeTcs();
-  await adapter().createOrder(parcelFor(order, '001 - LHR', { courier: 'TCS', brands: false }));
-  const plain = plainCalls.find(c => c.path === '/ecom/api/booking/create').body;
-  assert.equal(plain.shipmentinfo.contentdesc, 'Embroidered Lawn Suit (M) x2, Vitamin C Serum');
-});
-
-test('a booking over TCS’s COD limit, or to a cost center it does not have, is refused before sending', async () => {
-  const calls = fakeTcs();
-  await assert.rejects(
-    () => adapter().createOrder({ ...parcel, invoicePayment: 250_001 }),
-    /at most Rs 250,000/
-  );
-  await assert.rejects(
-    () => adapter().createOrder({ ...parcel, pickupAddressCode: 'nope' }),
-    /not on the TCS account/
-  );
-  assert.equal(
-    calls.some(c => c.path === '/ecom/api/booking/create'),
-    false
-  );
-});
-
-test('TCS’s own error names are shown, and a prepaid parcel still carries a unit price of at least 1', async () => {
-  fakeTcs({ bookError: 'Consignee address is too short' });
-  await assert.rejects(
-    () => adapter().createOrder(parcel),
-    /TCS says: Consignee address is too short/
-  );
-  const calls = fakeTcs();
-  await adapter().createOrder({ ...parcel, invoicePayment: 0 });
-  assert.equal(
-    calls.find(c => c.path === '/ecom/api/booking/create').body.shipmentinfo.skus[0].unitprice,
-    1
-  );
-});
-
-test('names and addresses are cut to TCS’s fields', () => {
-  assert.deepEqual(splitName('Sana Khan'), { firstname: 'Sana', middlename: 'Khan', lastname: '' });
-  assert.deepEqual(splitName('Muhammad Ali Raza Khan'), {
-    firstname: 'Muhammad',
-    middlename: 'Ali',
-    lastname: 'Raza Khan'
-  });
-  assert.equal(splitName('Al').firstname, 'Al', 'a short name is sent whole rather than blank');
-  const lines = addressLines('a'.repeat(300));
-  assert.equal(lines.address1.length, 120);
-  assert.equal(lines.address2.length, 120);
-  assert.equal(lines.address3.length, 60);
-});
-
-test('tracking: OK is delivered, RO is returned, anything else keeps TCS’s own words', async () => {
-  const step = (code, status) => ({
-    consignmentno: 'A',
-    station: 'LHE',
-    datetime: 'x',
-    status,
-    code
-  });
-  const record = (code, status) => ({
-    shipmentinfo: [{ consignmentno: 'A', referenceno: '1042', destination: 'LAHORE' }],
-    deliveryinfo: [step(code, status)],
-    checkpoints: [{ status: 'Out For Delivery' }, { status: 'Arrived at TCS Facility' }],
-    message: 'SUCCESS'
-  });
-  fakeTcs({
-    tracking: {
-      D: record('OK', 'Delivered'),
-      R: record('RO', 'Return To Origin'),
-      M: record('SC', 'Awaiting Receiver Collection')
     }
-  });
-  const api = adapter();
-  const delivered = await api.track('D');
-  assert.equal(delivered.status, 'Delivered');
-  assert.equal(readStatus(delivered), 'delivered');
-  assert.equal(readStatus(await api.track('R')), 'returned');
-  const moving = await api.track('M');
-  assert.equal(moving.status, 'Awaiting Receiver Collection');
-  assert.equal(readStatus(moving), 'moving');
-  assert.deepEqual(
-    delivered.history.map(h => h.message),
-    ['Arrived at TCS Facility', 'Out For Delivery'],
-    'oldest first'
   );
-  assert.equal(phaseOf(delivered, 'tcs'), PHASES.DELIVERED);
-  assert.equal(
-    phaseOf({
-      status: 'Awaiting Receiver Collection',
-      history: [{ code: '', message: 'Arrived at TCS Facility' }]
+  return { biz, party: await Party.findById(party._id) };
+}
+
+test('saving a token tests it first: a wrong one saves nothing, a right one reads its expiry, and clears a refusal', async () => {
+  const { party } = await connected();
+  await Party.updateOne({ _id: party._id }, { $set: { 'integration.needsReconnect': true } });
+  fakeTcs({ authStatus: 401 });
+  await assert.rejects(
+    runHandler(saveConnection, {
+      resource: party,
+      user: admin,
+      body: courierConnectionSchema.parse({ credentials: { ...CREDS, bearer: jwt(EXP + 5) } })
     }),
-    PHASES.UNKNOWN
+    /no longer works|TCS did not accept/
   );
-  assert.equal(phaseOf({ status: 'Arrived at TCS Facility' }, 'tcs'), PHASES.AT_WAREHOUSE);
-});
-
-test('an unknown consignment is "not found", one parcel never hides the rest in a bulk check', async () => {
-  fakeTcs({
-    tracking: {
-      A: {
-        shipmentinfo: [{}],
-        deliveryinfo: [{ code: 'OK', status: 'Delivered' }],
-        checkpoints: []
-      }
-    }
-  });
-  const rows = await adapter().trackBulk(['A', 'ZZZ']);
-  assert.equal(rows.find(r => r.trackingNumber === 'A').found, true);
-  assert.equal(rows.find(r => r.trackingNumber === 'ZZZ').found, false);
-});
-
-test('cancel, payment status and airway bills (joined into one PDF)', async () => {
-  const calls = fakeTcs({ paid: ['P1'] });
-  const api = adapter();
-  await api.cancel('99210301520');
-  assert.deepEqual(
-    calls.find(c => c.path === '/ecom/api/booking/cancel').body.consignmentNumber,
-    '99210301520'
+  assert.equal(
+    (await Party.findById(party._id)).integration.needsReconnect,
+    true,
+    'nothing was saved'
   );
-  assert.equal((await api.paymentStatus('P1')).settled, true);
-  assert.equal((await api.paymentStatus('P2')).settled, false);
-  const pdf = await api.airwayBill(['A', 'B']);
-  assert.equal((await PDFDocument.load(pdf)).getPageCount(), 2);
-  await assert.rejects(() => api.loadSheet(), /load sheet/);
-  assert.deepEqual(await api.unbooked({}), []);
-});
 
-test('sign-in details are saved encrypted, never shown again, and TCS starts with auto-confirm OFF', async () => {
-  const biz = await makeBusiness({ name: 'TCS Shop' });
-  const party = await makeParty(biz._id, 'courier');
+  fakeTcs();
   const out = await runHandler(saveConnection, {
+    resource: await Party.findById(party._id),
     user: admin,
-    resource: party,
-    body: courierConnectionSchema.parse({
+    body: courierConnectionSchema.parse({ credentials: { ...CREDS, bearer: jwt(EXP + 5) } })
+  });
+  assert.equal(out.body.data.needsReconnect, false);
+  assert.equal(new Date(out.body.data.tokenExpiresAt).getTime(), (EXP + 5) * 1000);
+  const shown = await runHandler(getConnection, { resource: await Party.findById(party._id) });
+  assert.doesNotMatch(
+    JSON.stringify(shown.body),
+    /shopuser|P@ss|eyJ|bearer/i,
+    'the token never comes back'
+  );
+});
+
+test('the TCS test service is refused on a business marked as real data', async () => {
+  const { party } = await connected({ isProtected: true });
+  fakeTcs();
+  await assert.rejects(
+    runHandler(saveConnection, {
+      resource: party,
+      user: admin,
+      body: courierConnectionSchema.parse({ environment: 'test' })
+    }),
+    /test service only on a test business/
+  );
+  const biz = await makeBusiness({ name: 'Real one', isProtected: true });
+  await assert.rejects(
+    createCourier({
+      business: biz._id,
+      user: admin,
+      body: {
+        name: 'TCS',
+        provider: 'tcs',
+        credentials: CREDS,
+        accountNumber: ACCOUNT,
+        environment: 'test'
+      }
+    }),
+    /test service only on a test business/
+  );
+  assert.equal(await Party.countDocuments({ business: biz._id }), 0, 'nothing was made');
+});
+
+test('a token TCS stops accepting stops the connection: one bell per business, shared accounts too, no more calls', async () => {
+  const a = await connected();
+  const b = await connected();
+  const calls = fakeTcs({ trackStatus: 401 });
+  const { api } = await adapterFor(a.party._id);
+  await assert.rejects(api.track('1'), err => err.unauthorized === true);
+  assert.equal((await Party.findById(a.party._id)).integration.needsReconnect, true);
+  assert.equal(
+    (await Party.findById(b.party._id)).integration.needsReconnect,
+    true,
+    'the other business on the same TCS account is marked too'
+  );
+  assert.equal(await Notification.countDocuments({ title: /TCS needs to be connected again/ }), 2);
+
+  const before = calls.length;
+  await assert.rejects(adapterFor(a.party._id), /token no longer works/);
+  assert.equal(calls.length, before, 'nothing more is sent to TCS');
+  await assert.rejects(api.track('1'), CourierError);
+  assert.equal(
+    await Notification.countDocuments({ title: /TCS needs to be connected again/ }),
+    2,
+    'no second bell'
+  );
+});
+
+test('the token’s end: a reminder from 30 days before, once a week', async () => {
+  const { party } = await connected();
+  const soon = new Date(Date.now() + 10 * 24 * 3600_000);
+  await Party.updateOne({ _id: party._id }, { $set: { 'integration.tokenExpiresAt': soon } });
+  assert.equal(await warnTcsExpiry(), 1);
+  assert.equal(await warnTcsExpiry(), 0, 'not again the same week');
+  assert.equal(await Notification.countDocuments({ title: /ends soon/ }), 1);
+  assert.equal(
+    await warnTcsExpiry(new Date(Date.now() + 8 * 24 * 3600_000)),
+    1,
+    'a week later it rings again'
+  );
+  await Party.updateOne(
+    { _id: party._id },
+    {
+      $set: { 'integration.tokenExpiresAt': new Date(Date.now() - 1000) },
+      $unset: { 'integration.expiryAlertedAt': 1 }
+    }
+  );
+  assert.equal(await warnTcsExpiry(), 1);
+  assert.equal(await Notification.countDocuments({ title: /has expired/ }), 1);
+});
+
+test('adding a TCS courier in one step: its facts are saved and the sign-in form asks for plain things', async () => {
+  const biz = await makeBusiness({ name: 'A test shop' });
+  fakeTcs();
+  const out = await createCourier({
+    business: biz._id,
+    user: admin,
+    body: {
+      name: 'TCS',
       provider: 'tcs',
       credentials: CREDS,
-      accountNumber: '04011K1',
-      pickupAddressCode: '001 - LHR'
-    })
+      accountNumber: ACCOUNT,
+      environment: 'live',
+      serviceCode: 'D',
+      labelType: 3
+    }
   });
-  const view = out.body.data;
-  assert.equal(view.provider, 'tcs');
-  assert.equal(view.hasToken, true);
-  assert.equal(view.accountNumber, '04011K1');
-  assert.equal(view.autoConfirm, false);
-  assert.ok(!JSON.stringify(out.body).includes(CREDS.password));
-  assert.ok(!JSON.stringify(out.body).includes(CREDS.clientSecret));
+  const link = (await Party.findById(out.party._id)).integration;
+  assert.equal(link.environment, 'live');
+  assert.equal(link.serviceCode, 'D');
+  assert.equal(link.labelType, 3);
+  assert.equal(link.accountKey, accountKeyOf(ACCOUNT, 'live'));
+  assert.equal(link.tokenExpiresAt.getTime(), EXP * 1000);
+  assert.equal(link.pickupAddressCode, '00090', 'the only pickup point is chosen');
+  assert.equal(link.autoConfirm, false, 'automatic delivered/returned stays off for TCS');
 
-  const stored = await Party.findById(party._id).select('+integration.tokenEnc');
-  assert.ok(!stored.integration.tokenEnc.includes(CREDS.password));
-  fakeTcs();
-  const { api, provider } = await adapterFor(party._id, { requireEnabled: false });
-  assert.equal(provider, 'tcs');
-  assert.deepEqual(await api.cities(), ['KARACHI', 'LAHORE']);
-
-  const read = await runHandler(getConnection, {
-    user: admin,
-    resource: await Party.findById(party._id)
-  });
-  assert.ok(!JSON.stringify(read.body).includes(CREDS.clientId + CREDS.password));
-});
-
-test('TCS takes four sign-in values, PostEx a key — the wrong kind is refused; TCS payments are never auto-recorded', async () => {
-  const biz = await makeBusiness({ name: 'Mixed Shop' });
-  const tcs = await makeParty(biz._id, 'courier');
-  await runHandler(saveConnection, {
-    user: admin,
-    resource: tcs,
-    body: courierConnectionSchema.parse({ provider: 'tcs', credentials: CREDS })
-  });
-  const saved = await Party.findById(tcs._id);
-  await assert.rejects(
-    () =>
-      runHandler(saveConnection, {
-        user: admin,
-        resource: saved,
-        body: courierConnectionSchema.parse({ token: 'a-long-enough-key' })
-      }),
-    /client id, secret, username and password/
-  );
-  await assert.rejects(
-    () =>
-      runHandler(saveConnection, {
-        user: admin,
-        resource: saved,
-        body: courierConnectionSchema.parse({ recordPayments: true })
-      }),
-    /entered from its invoice/
-  );
-  const px = await makeParty(biz._id, 'courier');
-  await assert.rejects(
-    () =>
-      runHandler(saveConnection, {
-        user: admin,
-        resource: px,
-        body: courierConnectionSchema.parse({ provider: 'postex', credentials: CREDS })
-      }),
-    /Only TCS/
-  );
+  const names = PROVIDER_FORMS.tcs.fields.map(f => f.label).join(' ');
+  assert.doesNotMatch(names, /bearer|jwt|accesstoken|cost center|endpoint/i);
+  assert.ok(PROVIDER_FORMS.tcs.fields.find(f => f.name === 'environment').choices.length === 2);
 });

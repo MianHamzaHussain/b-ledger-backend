@@ -359,6 +359,8 @@ const OrderSchema = new mongoose.Schema(
     },
     /** Held while a void is running, so two taps cannot both reverse the order. A claim older than 10 minutes is stale. */
     voidingAt: { type: Date },
+    /** Held while "sent a different size" is running (utils/sentSize.js); stale after 10 minutes, like `voidingAt`. */
+    sizeChangingAt: { type: Date },
     /**
      * True while this order's pieces are HELD in `reserved` (an open order taken under the on-shelf rule). Dispatch takes
      * them off the shelf and clears it. An open order taken BEFORE that rule has no flag: its pieces were already taken
@@ -484,6 +486,11 @@ const OrderSchema = new mongoose.Schema(
           postexPaidOn: { type: Date },
           /** The PostEx receipt this parcel was settled on (set when the receipt is added to the wallet). */
           cprNumber: { type: String },
+          /** The TCS statement (invoice number) that took this parcel's COD, and the one that took its charge — see utils/tcsStatements.js. */
+          tcsStatement: {
+            cod: { type: String },
+            charge: { type: String }
+          },
           /** Held while a payment / charge batch is being posted, so two runs cannot post one parcel twice. */
           settleClaim: { type: String },
           settleClaimedAt: { type: Date },
@@ -665,6 +672,8 @@ OrderSchema.index({ business: 1, 'items.brand': 1 });
 // The courier's wallet reads one courier's parcels by outcome (owed, returned, charged).
 OrderSchema.index({ business: 1, courier: 1, status: 1 });
 OrderSchema.index({ business: 1, createdAt: -1 });
+// The Orders list sorts by this and the order page's previous / next walks it; `_id` breaks ties so the order is total.
+OrderSchema.index({ business: 1, createdAt: -1, _id: -1 });
 // A customer's history and the order form's "repeat customer" counts: one customer's orders, newest first.
 OrderSchema.index({ business: 1, customer: 1, createdAt: -1 });
 OrderSchema.index({ business: 1, dispatchedAt: -1 });

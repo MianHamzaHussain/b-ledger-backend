@@ -19,7 +19,9 @@ export const courierCreateSchema = z
       token: true,
       credentials: true,
       accountNumber: true,
-      serviceCode: true
+      serviceCode: true,
+      environment: true,
+      labelType: true
     }).shape
   })
   .superRefine((v, ctx) => {

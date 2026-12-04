@@ -4,11 +4,13 @@
  * mistake or for a signed-out session). `retryable` is for the caller's own back-off.
  */
 export class CourierError extends Error {
-  constructor(message, { code, retryable = false, cause } = {}) {
+  constructor(message, { code, retryable = false, cause, unauthorized = false } = {}) {
     super(message, { cause });
     this.name = 'CourierError';
     this.code = code;
     this.retryable = retryable;
+    // The service refused the saved sign-in (a token replaced or expired) — the connection needs to be saved again.
+    this.unauthorized = unauthorized;
     this.statusCode = 502;
   }
 }

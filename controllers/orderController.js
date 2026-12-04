@@ -59,6 +59,9 @@ import {
 } from '../utils/couriers/booking.js';
 import { adapterFor } from '../utils/couriers/index.js';
 import { normalizePhone } from '../utils/phone.js';
+import { buildListFilter } from '../utils/listFilter.js';
+import { userCan } from '../utils/permissions.js';
+import { ORDER_SEARCH_FIELDS } from '../utils/orderListFields.js';
 import { toPaisa, fromPaisa } from '../utils/money.js';
 import logger from '../utils/logger.js';
 import { resolveMoney } from '../utils/moneyAccounts.js';
@@ -78,6 +81,7 @@ import {
 import { upsertCustomerParty } from '../utils/customerParty.js';
 import { refundQuote, refundReturn } from '../utils/refundReturn.js';
 import { planVoid, voidOrder } from '../utils/voidOrder.js';
+import { changeSentSize, sentSizePreview, sizeOptionsFor } from '../utils/sentSize.js';
 import { putScratchInStock, scratchLines, takeScratchBack } from '../utils/scratchStock.js';
 import {
   assertExchangeable,
@@ -159,6 +163,30 @@ const base = createCrudHandlers({
  * @route  GET /api/v1/orders/:id  (orders:read — scoped)
  */
 export const getOrders = base.getAll;
+
+/**
+ * @desc   The orders just before and after this one in the Orders list as the person has it filtered.
+ *         The list's own filter (`buildListFilter`) plus a cursor on the sort key (`createdAt`, `_id`),
+ *         so it works past page 25, after a reload, and when this order no longer matches the filter.
+ *         Only ids and numbers come back, never customer data, so there is no access-log row.
+ * @route  GET /api/v1/orders/:id/neighbours  (orders:read — scoped; same query as the list)
+ */
+export const getOrderNeighbours = asyncHandler(async (req, res) => {
+  const base = buildListFilter(req.query, req.accessFilter, ORDER_SEARCH_FIELDS);
+  const { createdAt: c, _id: id } = req.resource;
+  const newer = { $or: [{ createdAt: { $gt: c } }, { createdAt: c, _id: { $gt: id } }] };
+  const older = { $or: [{ createdAt: { $lt: c } }, { createdAt: c, _id: { $lt: id } }] };
+  const pick = (cursor, sort) =>
+    Order.findOne({ $and: [base, cursor] })
+      .sort(sort)
+      .select('_id orderNumber')
+      .lean();
+  const [prev, next] = await Promise.all([
+    pick(newer, { createdAt: 1, _id: 1 }),
+    pick(older, { createdAt: -1, _id: -1 })
+  ]);
+  res.status(200).json({ success: true, data: { prev: prev ?? null, next: next ?? null } });
+});
 
 /**
  * @desc   One order, with a remittance preview: what the merchant actually
@@ -1793,9 +1821,14 @@ export const confirmOneFromCourier = async ({ id, business, user, auto = false }
     await changeStatusAsUser(order, user, {
       status: kind,
       ...(fee > 0 ? { deliveryCharge: fee } : {}),
-      note: auto
-        ? 'Marked automatically from the courier’s status'
-        : 'Confirmed from the courier’s status'
+      note:
+        (auto
+          ? 'Marked automatically from the courier’s status'
+          : 'Confirmed from the courier’s status') +
+        // TCS's figure is delivery (fuel included, whole rupees) + sales tax — up to about a rupee under its statement.
+        (fee > 0 && order.courierBooking.provider === 'tcs'
+          ? ` · charge Rs ${fee} filled in from TCS (delivery incl. fuel + sales tax) — check it against TCS’s statement`
+          : '')
     });
     await Order.updateOne(
       { _id: order._id },
@@ -2216,6 +2249,37 @@ export const getVoidPreview = asyncHandler(async (req, res) => {
  */
 export const voidOrderById = asyncHandler(async (req, res) => {
   const order = await voidOrder(req.resource, { reason: req.body.reason, userId: req.user.id });
+  res.status(200).json({ success: true, data: order });
+});
+
+/**
+ * @desc   The other sizes of one line's article, to choose the size that really went out. Free to sell is a count;
+ *         no price or cost is returned, so a person who changes orders needs no Stock access to pick one.
+ * @route  GET /api/v1/orders/:id/size-options?line=  (orders:update — scoped)
+ */
+export const getSizeOptions = asyncHandler(async (req, res) => {
+  const data = await sizeOptionsFor(req.resource, req.query.line);
+  res.status(200).json({ success: true, data });
+});
+
+/**
+ * @desc   What "sent a different size" would do, without doing it. The cost change is shown only to someone who may
+ *         see costs.
+ * @route  GET /api/v1/orders/:id/sent-size-preview?line=&variantId=&quantity=  (orders:update — scoped)
+ */
+export const getSentSizePreview = asyncHandler(async (req, res) => {
+  const data = await sentSizePreview(req.resource, req.query, {
+    canSeeCost: userCan(req.user, 'costs', 'read')
+  });
+  res.status(200).json({ success: true, data });
+});
+
+/**
+ * @desc   The order went out in a different size than it says: make it say the size sent (utils/sentSize.js).
+ * @route  POST /api/v1/orders/:id/sent-size  (orders:update — scoped)
+ */
+export const sentDifferentSize = asyncHandler(async (req, res) => {
+  const order = await changeSentSize(req.resource, req.body, req.user.id);
   res.status(200).json({ success: true, data: order });
 });
 

@@ -224,6 +224,21 @@ for the classic "someone forgot the guard" bug.
 Client-supplied `$` operators are stripped, and the scope filter is merged with
 `$and` (not spread, which would let a client `_id` overwrite the scope).
 
+The filter itself is `utils/listFilter.js` `buildListFilter(query, accessFilter, searchFields)` — the
+operator stripping, search `$or`, `field[op]` mapping and scope `$and` — so any route that must walk the
+**same** filtered list (the order page's previous / next) gets exactly the list's rows. A fifth argument,
+`defaultSort` (default `'-createdAt'`), applies only when `?sort=` is absent; the Orders list passes
+`'-createdAt -_id'` so its order is total (two orders made in the same millisecond used to come back in either
+order, and could repeat or vanish between pages).
+
+**Previous / next order** — `GET /orders/:id/neighbours` (`orders:read`, scoped; `loadScoped` runs before
+`hideVoided` so a taken-back order finds its place when the list is filtered to Taken back). It takes the
+list's own query and returns `{ prev, next }`, each `{ _id, orderNumber }` or null, by **cursor** on
+`(createdAt, _id)`: two `limit(1)` walks of the `{ business, createdAt, _id }` index, never a count, skip or
+populate. A cursor (not an index into a loaded page) is why it works past page 25, after a reload, and when the
+order has just left the filter. It returns no customer data, so it has no `logAccess`; a client must not
+prefetch the neighbours' details, because each `GET /orders/:id` is an access-log row.
+
 ### 5.3.1 Do not hand-write CRUD controllers
 
 `utils/crudController.js` builds the five standard handlers. Extracted once
@@ -756,7 +771,7 @@ once, when the article made from them sells.
   cone).
 - **Undo:** only a material's latest purchase or adjustment can be undone, on the
   material. Material entries are never reversed from the journal.
-- **Correcting a closed batch** keeps its material lines exactly as they were.
+- **Correcting a closed batch** keeps its material lines exactly as they were (§10.2i).
 - **Permission:** `materials` covers quantities. Prices are cost fields, hidden
   without "See costs & profit".
 - **Counted once — enforced.** What goods cost to make has exactly one way into
@@ -808,7 +823,46 @@ line's quantity out of that size instead of adding new stock.
   _before_ the product document is loaded, because that document is saved at the
   end and an earlier copy would write the source's old stock back. Any later
   failure puts the pieces (and any material) back.
-- Correcting a closed stitch keeps its from-stock lines exactly as they closed.
+- Correcting a closed stitch keeps its from-stock lines exactly as they closed, and changes costs only — no quantity change and no take-back yet (§10.2i).
+
+- **Only a business that stitches may stitch** (Round 24). `Business.stitchesSizes` (absent = work it out): `stitchesSizesOf`
+  (`utils/businessCategories.js`) returns the field when it is set, else true when one of the business's categories has a size matching
+  `/unstitch/i`. `createBatch` (and `updateBatch` when a draft starts to stitch) with a `sourceVariantId` is refused for a business that does
+  not, in words that point to **Sent a different size** on the order (§10.18). A draft or closed batch that already stitches is untouched. `GET
+/businesses/:id` returns the resolved value as `stitchesSizes`; the update accepts `true`, `false` or `null` (let the categories decide). The
+  frontend mirrors the rule in `lib/businessCategories.ts` — change both.
+
+### 10.2i Correcting and taking back a closed production batch (Round 24, `utils/batchMoney.js`, `utils/batchTakeBack.js`)
+
+A closed batch used to be fixable only for costs, only by an Admin, and a wrong quantity meant "delete and redo" — but a closed batch can not be
+deleted. Now anyone holding **Production batches → Delete** (the Admin and the Business Owner preset; its phrase reads "remove a draft batch, or
+correct or take back a closed one") may correct it or take it back. Nothing is edited in place: a posted batch is corrected by a reversal plus a new
+posting, dated **today**, and the record keeps who did it and why (`corrections[]`, `takenBack`).
+
+- **Correct** (`PUT /production/:id` on a closed batch, `userCan(req.user, 'production', 'delete')`, a `reason` of 3 to 300 characters required).
+  The sizes are the batch's own (none added or dropped — "take it back and enter it again"); quantity, costs and each size's **sale price** may change.
+  A stitched batch (`sourceVariantId`) may change costs only. Material and from-stock lines stay as they closed.
+- **The money**, per size (`correctionMoney`). `Q0, C0` the old quantity and total cost, `Q1, C1` the new, `free` the size's `stock`:
+  `gone = Q0 − min(free, Q0)` (pieces sold or held for orders — their cost was copied onto the order), `soldShare = round(gone × (C1/Q1 − C0/Q0))`
+  to Cost of Goods Sold, `inventoryMove = (C1 − C0) − soldShare` to the size's value. They add up to `C1 − C0` to the paisa. Lowering a quantity by `d` needs
+  `stock ≥ d` ("you can lower it by at most N"); pieces on orders are `reserved`, never free.
+- **The sale price** set here is the **article's** price for new orders. Orders already taken keep theirs.
+- **Refused before anything is written:** not allowed, taken back, no reason, sizes added or dropped, a stitched quantity change, material changed, a size
+  lowered below what is free, **nothing changed**, today in a locked week (checked first, so no reversal is posted and then fails to re-post).
+- **Order of writes** (no transactions): claim `correctingAt` (409 if another correction or take-back is running; stale after 10 minutes) → reverse the close
+  entry → post the corrected close → post one true-up for the summed `soldShare` → per size `changeVariant` (`utils/stock.js`, the optimistic stock + average
+  cost write that goods-received also uses; **never** a load-and-`save()` of the product, which could write stale stock over an order that dispatched in
+  between) → set the changed sale prices → save the batch with its `corrections[]` entry. On any failure the sizes are put back with the exact inverse write,
+  the prices restored, the entries just made deleted (nothing else has seen them) and the claim released. `batchDeps.changeVariant` lets a test fail half-way.
+- **Take back** (`GET /production/:id/take-back-preview`, `POST /production/:id/take-back { reason }`, both `production:delete`, scoped): for a batch entered in the
+  wrong size or article. Allowed only while every piece is still free to sell. It reverses **every not-yet-reversed entry the batch made** (the close, any
+  corrected close), takes each size's pieces off with the value they carried (re-averaging what is left, cost 0 when nothing is), puts the material back
+  (and removes the batch's `use` lines from each material's history, as an order's custom cost does) and sets `status: 'taken-back'`. The article and its price stay.
+  Refused in words when: it is not closed, already taken back, stitched ("can't be taken back yet"), any size has fewer free than the batch's quantity ("N of these
+  pieces are sold or on orders — correct the quantity instead"), a "Cost correction on units already sold" entry exists ("Some of this batch was sold — correct it
+  instead"), or today is locked. Same claim, same unwind. The preview returns plain facts (`sizes`, `money`, `materials`) or the `refusal`.
+- A taken-back batch still lists, with its status; `deleteBatch` is unchanged (drafts only). Not built: changing a stitched batch's quantity or taking it back,
+  adding or dropping a size, taking back a batch some of whose pieces were sold (correct it instead), changing the material a closed batch used.
 
 ### 10.2h Supplier goods — bought outright, sent back if unsold (`utils/goodsReceipt.js`)
 
@@ -1323,6 +1377,37 @@ delivered · cancelled · unknown`. **PostEx is read code first, words second**,
   keeps a `previous` snapshot. **Reversing the entry in the journal puts every parcel back** (`undoCourierReceipt`) and its row
   waits again. The server re-reads and re-plans the PDF on apply — it never trusts a client plan. A receipt with no parcel of the
   business is refused. The hourly `recordCourierWallets` job is retired and no longer started from `courierSync`; the receipt is the only writer of the wallet.
+- **Adding a TCS statement** (Round 24; `utils/couriers/tcsStatement.js`, `utils/tcsStatements.js`, the same routes as the PostEx receipt). TCS's
+  ENVIO **Payment Detail** PDF is the TCS twin of the CPR: it fills the courier's wallet, parcel by parcel, with TCS's own figures, and the bank transfer
+  is recorded later with Move money. The file is told from a PostEx receipt by its own title ("TCS Payment Detail") and a file for the other courier is
+  refused. The reader takes the sideways table **by position** (a row is the stretch of x from its "Sr. #", a field a band of y, wrapped numbers joined) and
+  **refuses unless it adds up**: each row against TCS's rule (net = COD − the three withholdings − (shipping + OSA) × 1.30 × 1.16, within the rupee TCS
+  rounds shipping to), COD collected, each withholding total, shipping, and Net Payable (a rupee per summed figure). It returns figures, tracking numbers,
+  the invoice and the account number — **never** the IBAN, CNIC, NTN, STRN, the holder's name or address, or any consignee. Tests use a scrubbed JSON of the
+  real file (`test/fixtures/tcs-statement-2026-11.json`, made by `scripts/scrubTcsStatement.mjs`, which refuses to write anything that still looks personal);
+  the PDF itself is never committed.
+  - **Parts, not parcels.** A row is up to two parts, each settled once (keyed CN + part): **cod** (a delivered row) and **charge** (a row with no COD:
+    in process, returned). A parcel's charge can come in one statement and its COD in the next without double counting. Order markers
+    `courierBooking.tcsStatement.{cod, charge}` (the invoice number) and a `previous` snapshot on each saved row let a later statement, and an undo, know exactly
+    what was done. Stored in `CourierReceipt` with `provider: 'tcs'` (absent = PostEx); `cprNumber` is the invoice number.
+  - **cod:** Dr W TCS's net · Cr R what the sale booked (`netOwed`); the rest is its own lines, never folded: **Tax difference** (TCS's GST and income-tax
+    withholding against what the sale booked at the business's COD tax — nothing at 4 %), **Extra 2% tax kept by TCS (non-filer)** by the statement's choice
+    (`owed`: left on R, TCS owes it back, the default · `advance`: 1220 Advance Tax · `cost`: the withholding expense), and the row's own charge against
+    what was booked. **charge:** charge unset → Dr DC|RC · Cr W, and the order's charge is set from it; charge already set → Dr R that charge · Cr W TCS's
+    charge, the gap "Courier charge difference". The business's COD tax setting is never changed.
+  - **Waits (pending), in words:** a COD row for an order not delivered; a charge billed while the order is still dispatched; TCS's COD not the order's COD;
+    already paid by a courier invoice or another statement; two orders on one tracking number; a charge typed in at delivery that TCS bills on its own row
+    (that row goes first). A tracking number on **no order of this business** is **ignored** ("Not this business"; one statement covers every business on the
+    TCS account). A row with no figures ("Return To Shipper") is "nothing on this statement". **An order's status is never changed** — TCS's status is billing
+    status, not where the parcel is.
+  - **Shared account.** The statement's own charges (its notification charge and TCS's rounding) belong to no parcel, so one business books them: whoever ticks
+    `statementCharges` first holds a `CourierStatementClaim` (unique per provider, account and invoice; `accountKey` = `tcsAccountKey` in
+    `utils/couriers/tcsAccount.js`, a hash of the account number). The others are told they are taken. The first statement saves the courier's
+    `statementAccountKey`; a file for another account is refused.
+  - One `COURIER_RECEIPT` entry per add, dated the reporting day (`openDateFor` if locked), re-planned on apply, with the same claim lock (`applyingAt`) and
+    unwinding as PostEx. Reversing the entry in Books (`undoTcsStatement`) puts every part back, frees the claim and leaves the rows waiting. The wallet page
+    reads TCS parcels with no new logic (a settled COD is `courierSettlement`, a charge is `walletChargeEntry`); `GET /finance/courier-wallet` adds `provider`.
+    A statement with Arrears or Others Deductions is read and its own charges booked, but that has not been seen on a real file — check the first by hand.
 - **"PostEx has paid — add its receipt"** (`utils/courierPayoutAlert.js`, about hourly from the courier tick). PostEx's API
   says per parcel only paid / not paid and the day (`payment-status`); it **cannot download the receipt** (its `get-invoice`
   is the airway bill, and `cprNumber_1/2` are only for upfront / reserve payments). So this check **never moves money**: for
@@ -1604,32 +1689,80 @@ Shopify asks every app that reads customers' names, phones and addresses sixteen
 - **Not code, still the owner's:** whether the VPS disk is encrypted at rest (ask the host); the contact mailbox and provider names
   in `config/legal.ts`; deleting a merchant's data on request is a manual operation today.
 
-### 10.12 TCS (2026-10-29) — built from the guide, not yet proven live
+### 10.18 Sent a different size (Round 24, `utils/sentSize.js`)
 
-- `utils/couriers/tcs.js` is a second adapter behind the same interface as PostEx (`cities, addresses,
-createOrder, cancel, track, trackBulk, airwayBill, loadSheet, unbooked, paymentStatus, shipperAdvice`),
-  chosen by `integration.provider`. Nothing above the adapter knows which courier it is talking to; the
-  one place that names a courier to a person is `providerName()` in `utils/couriers/index.js`.
-- **It has not met the real service.** TCS gives no public test credentials. The first run against
-  their UAT (devconnect) must check: the sign-in (two steps — client id + secret → bearer; username +
-  password → `accesstoken`, also written into every body), that GET parameters belong in the query
-  string (the guide shows a GET "body"), the service code (default `O`), the weight (0.5 kg — no
-  weights are kept), the `OK`/`RO` tracking codes, and the DD/MM/YYYY payment date. Each is marked UAT.
-- **Credentials:** four values, saved together as ONE encrypted secret (`tokenEnc`, JSON) — the same
-  `secretBox` as PostEx, never returned or logged. The TCS account number and service code are plain
-  settings. A cost center is TCS's pickup point: `addresses()` lists them and `pickupAddressCode` holds
-  the chosen one. Tokens are remembered per client until they expire, with an early refresh.
-- **Safer defaults than PostEx:** auto-confirm starts OFF on a new TCS connection (it posts sales,
-  cost and stock, and the `OK`/`RO` mapping is unproven); recording TCS payments automatically is
-  refused (payments come from TCS's invoice through the courier-invoice screen). Tracking carries no
-  charges, so fees stay 0 until the invoice is entered. A wording nobody mapped is `unknown` and the
-  screen shows TCS's own words.
-- **Limits it enforces before sending:** COD ≤ Rs 250,000, a cost center that exists with an 11-digit
-  phone, names cut to TCS's first/middle/last fields, the address across its three 120-character lines.
-  No load sheet, shipper advice or "parcels made on TCS's site" list exists in this API — those
-  answer with a plain refusal (or an empty list).
-- Demo only: `TCS_BASE_URL` points the adapter at a stand-in; the server refuses to start in production
-  with it set (like `POSTEX_BASE_URL`).
+An order for M went out as L (no M, the customer agreed on the phone). What is wrong is the **order**, not the stock — stitching L into M would
+move cost and re-average both sizes, and means nothing to a cosmetics shop. So the order line is corrected to the size that really left and
+stock follows the shipment. Words everywhere: "Sent a different size", never swap, exchange, stitch or variant.
+
+| Status                                     | Stock                                                                                                                             | Money                                                                                                                           |
+| ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| created … confirmed, booked                | refused: "Edit the order to change its size."                                                                                     | —                                                                                                                               |
+| **dispatched**                             | M back on the shelf (`releaseStock`), L taken **unconditionally** (`takeSent`: the piece is already gone, so L may go below zero) | none; the line's cost becomes L's current cost and `oversold` the part L did not have, so delivery books L's cost               |
+| **delivered**                              | the same                                                                                                                          | one entry **dated today**, `source: { order, ref }`: Dr/Cr Cost of Goods Sold / Inventory for `n × (cost L − cost on the line)` |
+| **returned**                               | **nothing** — the L went out and came back while the records said M, both nets are already zero                                   | none; the line is relabelled only                                                                                               |
+| refunded, exchanged, cancelled, taken back | refused in words                                                                                                                  | —                                                                                                                               |
+
+- **Routes** (`orders:update`, scoped, no `logAccess`): `GET /orders/:id/size-options?line=` (other sizes of that line's article, `{ variantId,
+label, freeToSell }` — a count, never a price or cost, so a person who changes orders needs no Stock access), `GET
+/orders/:id/sent-size-preview?line=&variantId=&quantity=` (the refusal, or `from`/`to`, `toShortAfter`, `slipSaysOld`, and `costChangePaisa`
+  **only** with `costs:read` on a delivered order) and `POST /orders/:id/sent-size { line, variantId, quantity, note? }`.
+- **The line.** The whole line: `variantId`, `variantLabel`, `unitCost`, `oversold` change; `unitPrice`, brand and name stay (the customer pays what
+  was agreed; the order total never changes). Some of its pieces: the line shrinks and a new one is added. If the order already has a line of the
+  same article, size, price, brand **and cost**, the pieces join it (one line per size).
+- **Refused, in words, before anything is written** (`sentSizeRefusal`): wrong status; the size already on the order; another article ("a different
+  article is an exchange"); part of the line already came back or the order is part of an exchange or swap; a quantity outside 1..the line's; delivered
+  with **today** in a locked week (the entry is dated today); a void or another size change running (`voidingAt` / `sizeChangingAt`, stale after 10
+  minutes). `voidOrder` in turn refuses while `sizeChangingAt` is claimed.
+- **Order of writes** (no transactions): claim `sizeChangingAt` in one conditional write → re-read and re-check inside the claim → post the entry (a lock
+  refuses here, before stock) → take L → give M back → change the lines, one `items` activity line, save → release. On any failure the entry is deleted and
+  the pieces put back, then the claim released (`sentSizeDeps.afterTakeSent` lets a test fail half-way).
+- **Later steps need no change:** a return restores L, a refund or exchange credits and restocks L, and a take-back puts L back and reverses the size entry
+  with the sale (all share `source.ref`). A booked courier parcel still says M on its slip — PostEx cannot update one; the preview says so.
+- Not built: a different **article** (an exchange or a new order), a different price, refunded/exchanged orders or a line that partly came back, telling the courier.
+
+### 10.12 TCS (rewritten Round 24 from real replies — tracking and payment status proven live, booking proven on TCS's test service)
+
+`utils/couriers/tcs.js` is a second adapter behind the same interface as PostEx, chosen by `integration.provider`. Evidence: the saved,
+scrubbed replies in `client_details/tcs-api/probe/replies/` (the test server `devconnect`, and the **live** server `ociconnect`, read-only),
+copied into `test/fixtures/tcs/`. The old client-id / secret sign-in is gone: TCS discontinued it.
+
+- **Sign-in.** The business makes a **bearer token** in TCS's portal (valid about three years; making a new one stops the old one). The bearer alone is
+  enough for the city list, **tracking** and **payment status**. Cost centres (pickup points), **booking, label and cancel** also need an `accesstoken`,
+  made from the bearer plus the account's username and password and remembered until it expires. Saved as ONE encrypted secret
+  `{ bearer, username, password }` (`secretBox`, never returned or logged). The session cache key is the host plus a hash of (bearer, username, account), so
+  two businesses with different tokens never share an accesstoken.
+- **Connection facts** (`Party.integration`, `utils/couriers/tcsConnection.js`): `environment` (`live` default, or `test` — **refused on a business marked
+  real data**), `accountNumber` and `accountKey` (= `tcsAccountKey`, the same fingerprint a statement is checked against, so a connection and a TCS statement always
+  agree), `serviceCode` (`O` Express · `D` Economy · `OLE` Overland), the pickup point in `pickupAddressCode`, `labelType` (1 = 3 copies on A4, 2 = 1 copy,
+  3 = 6×4), `tokenExpiresAt` (read once from the token's own `exp`, the token never logged), `needsReconnect`. **Saving a token tests it first** (an accesstoken, then the
+  cost centres): a wrong one saves nothing, says why, and the old one keeps working. `GET /couriers/providers` builds the form from `PROVIDER_FORMS.tcs`.
+- **A token TCS stops accepting** (a 401): the connection is marked `needsReconnect`, **every connection on the same `accountKey`** too, one bell each
+  (`TCS needs to be connected again`), and `adapterFor` refuses to call TCS again until a token is saved. Saving it clears the flag, and may offer to save it for the other
+  businesses on the account (`alsoUpdate`, only ones the person manages). From 30 days before `tokenExpiresAt` a bell rings once a week (`warnTcsExpiry`, in the courier
+  tick). One TCS account may serve several businesses, each connected separately with the same token, exactly like PostEx.
+- **Booking.** `POST /ecom/api/booking/create` answers HTTP 200 even when it refuses (`consignmentNo: null`, a `FAILURE:` message): **success is only a 12-digit
+  consignment number**. The body carries both `citycode`s (matched by name with `cityMatchKey`, sent as TCS's code; a name with two codes or none is refused first, with
+  near names), `skus[].uom: "KG"`, `costcentercode`, the service, and our order number as `referenceno`. "Given Origin is not matched with cost center origin" reads
+  "TCS's pickup point does not match your city". Cancel succeeds on `SUCCESS` and on `No Record Founds` (already cancelled). Label: `print/label` as a PDF.
+- **Stages** (`utils/couriers/statusWords.js`, `tcsPhase`) read **codes first**, from `deliveryinfo`: `OK` → delivered, `RS` → returned (the only two final
+  codes), **`RO` → returning, sticky** (afterwards the scans say "Out For Delivery" again because the parcel is being delivered back to the shop — a word-based stage
+  would flip), the newest code `RD` `CN` `HN` `NR` `NM` `MO` `WM` `WA` `BA` `BD` `IA` `UL` `NP` `CS` `RC` `CA` → attempt failed (`RD` alone is a refusal, **not** a return: TCS may try
+  again), `OH` `TH` `HF` `SC` → at warehouse. With no code yet the newest scan's words decide ("Shipment Picked Up", "Arrived at TCS Facility", "Departed From TCS
+  Facility", "Out For Delivery"); anything else is `unknown`, shown in TCS's words and logged once. Evidence (live, 2026-12-04): …764 OK · …767 RS after RO and RD · …779 RO
+  with a later Out For Delivery · …802 RD alone · …774 BA · …789 no code. Dates are Pakistan time in two shapes ("Tuesday Dec 01, 2026 15:01", "Wednesday Dec 2, 2026 22:52");
+  an unreadable one keeps the step with no time. **Never kept:** the shipper, the consignee, who signed, TCS's "contact customer services" boilerplate.
+  The adapter's status is "Delivered" / "Returned" only for `OK` / `RS`; confirming still needs two matching checks, and **auto-confirm starts OFF for TCS** until a month of live use.
+- **Charge** (`paymentStatus`): `GET /ecom/api/Payment/status?customerno=&cnno=`. The charge is **delivery + OSA + sales tax — never the fuel field**: `delivery charges`
+  already holds the 30 % fuel, and the fuel figure is a breakdown (proved against TCS's own statement, which deducts shipping × 1.30 × 1.16). TCS truncates delivery to whole rupees, so
+  the sum can be up to about Rs 1 under the statement: **a figure to check, never final money** — a parcel's `track()` pre-fills `fee` + `tax` (so the charge box, as PostEx's fee does)
+  once TCS has billed it, and the statement's "Courier charge difference" line (§10.11) books the gap. `detail: null` / "Invalid CN" is "not billed yet", not an error. A paid parcel reads
+  `payment status: "Y"`, the gross COD as `amount paid`, the withholdings, and a payout time in Pakistan time. Amounts are read as text into integer paisa, never floats.
+- **Limits it enforces before sending:** COD ≤ Rs 250,000, a pickup point that exists with an 11-digit phone, names cut to TCS's first/middle/last fields, the address across three 120-character
+  lines. No load sheet, shipper advice or "parcels made on TCS's site" list exists in this API (a plain refusal or an empty list). Recording TCS payments automatically stays refused:
+  payouts come from the statement (§10.11 "Adding a TCS statement"). A swap at the door on TCS stays refused (no replacement type).
+- Demo only: `TCS_BASE_URL` points the adapter at a stand-in; the server refuses to start in production with it set (like `POSTEX_BASE_URL`).
+- Not built: the tracking webhook, shipper advice, reverse pickups, complaint tickets, and TCS auto-confirm.
 
 ---
 
@@ -1637,6 +1770,8 @@ createOrder, cancel, track, trackBulk, airwayBill, loadSheet, unbooked, paymentS
 
 Honest list. Nothing here is a blocker for building features, but each will
 cost more the longer it waits.
+
+- **Redundant index:** `{ business: 1, createdAt: -1 }` on orders is now covered by `{ business: 1, createdAt: -1, _id: -1 }`. Dropping it needs `syncIndexes` — a later cleanup.
 
 ### Should do next
 

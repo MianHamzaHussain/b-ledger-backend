@@ -126,6 +126,55 @@ const postexPhase = ({ status = '', history = [] } = {}) => {
   return PHASES.UNKNOWN;
 };
 
+// ── TCS: read from its delivery CODES first, its scan WORDS second (proven on live parcels, 2026-12-04) ──────
+// TCS says OK (delivered) and RS (returned to shipper) are the only final codes. RO (returned to TCS origin) means the parcel is
+// on its way back and is STICKY: the scans afterwards say "Out For Delivery" again (it is being delivered back to the shop), so
+// a word-based stage would flip. RD (refused) alone is a failed try, not a return: TCS may try again or start the return.
+const TCS_ATTEMPT_FAILED = new Set([
+  'RD',
+  'CN',
+  'HN',
+  'NR',
+  'NM',
+  'MO',
+  'WM',
+  'WA',
+  'BA',
+  'BD',
+  'IA',
+  'UL',
+  'NP',
+  'CS',
+  'RC',
+  'CA'
+]);
+const TCS_AT_WAREHOUSE = new Set(['OH', 'TH', 'HF', 'SC']);
+const TCS_BY_WORD = [
+  [/cancel/, PHASES.CANCELLED],
+  [/picked up/, PHASES.PICKED_UP],
+  [/arrived at tcs facility|pending at destination/, PHASES.AT_WAREHOUSE],
+  [/departed from tcs facility/, PHASES.IN_TRANSIT],
+  [/out for delivery/, PHASES.ON_ROUTE]
+];
+
+const tcsPhase = ({ status = '', history = [] } = {}) => {
+  const steps = orderedSteps(history);
+  const codes = steps.map(s => String(s?.code ?? '').toUpperCase()).filter(Boolean);
+  // The adapter says "Delivered" / "Returned" only for the codes OK / RS, so the word is as good as the code.
+  if (codes.includes('OK') || /^delivered$/i.test(status.trim())) return PHASES.DELIVERED;
+  if (codes.includes('RS') || /^returned$/i.test(status.trim())) return PHASES.RETURNED;
+  if (codes.includes('RO')) return PHASES.RETURNING;
+  const newestCode = codes.at(-1);
+  if (newestCode && TCS_ATTEMPT_FAILED.has(newestCode)) return PHASES.ATTEMPT_FAILED;
+  if (newestCode && TCS_AT_WAREHOUSE.has(newestCode)) return PHASES.AT_WAREHOUSE;
+  // No code yet (nothing attempted): the newest scan's words.
+  const words = String(steps.at(-1)?.message ?? status).trim();
+  const lower = words.toLowerCase();
+  for (const [re, phase] of TCS_BY_WORD) if (re.test(lower)) return phase;
+  if (words || newestCode) unmapped('tcs', words, newestCode ?? '');
+  return PHASES.UNKNOWN;
+};
+
 // ── TCS (and anything else) keeps the word rules it had: its code table is not known yet ───────────────────
 const LEGACY_BY_CODE = {
   '0001': PHASES.BOOKED,
@@ -164,7 +213,11 @@ const legacyPhase = ({ status = '', history = [] } = {}) => {
 
 /**
  * The stage of one parcel from its fresh record `{ status, history: [{ code, message, at? }] }`.
- * `provider` picks the table; only PostEx has a verified code table so far.
+ * `provider` picks the table: PostEx and TCS have verified ones (TCS's from live parcels).
  */
 export const phaseOf = (fresh, provider = 'postex') =>
-  provider === 'postex' ? postexPhase(fresh) : legacyPhase(fresh);
+  provider === 'postex'
+    ? postexPhase(fresh)
+    : provider === 'tcs'
+      ? tcsPhase(fresh)
+      : legacyPhase(fresh);

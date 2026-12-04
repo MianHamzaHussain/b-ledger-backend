@@ -20,14 +20,22 @@ export const partyUpdateSchema = partyCreateSchema.partial();
 export const courierConnectionSchema = z.object({
   provider: z.enum(['postex', 'tcs']).optional(),
   token: z.string().trim().min(8, 'That key looks too short').max(300).optional(),
-  /** TCS signs in with four values, not one key — saved together, encrypted, and never shown again. */
+  /** TCS signs in with three values (its token, the account's username and password) — kept together, encrypted, never shown again. */
   credentials: z
     .object({
-      clientId: z.string().trim().min(1, 'Enter the client id').max(100),
-      clientSecret: z.string().trim().min(1, 'Enter the client secret').max(300),
+      bearer: z.string().trim().min(20, 'Paste the whole TCS token').max(2000),
       username: z.string().trim().min(1, 'Enter the username').max(100),
       password: z.string().trim().min(1, 'Enter the password').max(200)
     })
+    .optional(),
+  /** TCS only: the test service (parcels are not real) or the live one. */
+  environment: z.enum(['test', 'live']).optional(),
+  /** TCS only: 1 = 3 copies on A4, 2 = 1 copy on A4, 3 = 6×4 label. */
+  labelType: z.coerce.number().int().min(1).max(3).optional(),
+  /** TCS only: also save this token for these other businesses on the same TCS account (ones the person manages). */
+  alsoUpdate: z
+    .array(z.string().regex(/^[0-9a-fA-F]{24}$/))
+    .max(20)
     .optional(),
   accountNumber: z.string().trim().max(12).optional(),
   serviceCode: z.string().trim().max(6).optional(),

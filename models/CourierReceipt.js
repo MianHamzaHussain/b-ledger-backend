@@ -9,11 +9,21 @@ import mongoose from 'mongoose';
 const RowSchema = new mongoose.Schema(
   {
     tracking: { type: String, required: true },
-    status: { type: String, enum: ['delivered', 'returned'], required: true },
+    status: {
+      type: String,
+      enum: ['delivered', 'returned', 'in-process', 'return-to-origin', 'return-to-shipper'],
+      required: true
+    },
+    /** A TCS statement row is split into parts, each settled once: `cod` or `charge` (PostEx rows have none). */
+    part: { type: String, enum: ['cod', 'charge'] },
+    /** TCS: what it took for the parcel's own charge, the withholdings it kept, and the extra non-filer tax (paisa). */
+    chargePaisa: { type: Number },
+    whPaisa: { type: Number },
+    extraWhPaisa: { type: Number },
     codPaisa: { type: Number, required: true },
-    shippingPaisa: { type: Number, required: true },
-    gstPaisa: { type: Number, required: true },
-    deductionPaisa: { type: Number, required: true },
+    shippingPaisa: { type: Number, default: 0 },
+    gstPaisa: { type: Number, default: 0 },
+    deductionPaisa: { type: Number, default: 0 },
     /** What PostEx paid (+) or took (−) for this parcel. */
     netPaisa: { type: Number, required: true },
     order: { type: mongoose.Schema.ObjectId, ref: 'Order' },
@@ -34,6 +44,8 @@ const CourierReceiptSchema = new mongoose.Schema(
   {
     business: { type: mongoose.Schema.ObjectId, ref: 'Business', required: true },
     courier: { type: mongoose.Schema.ObjectId, ref: 'Party', required: true },
+    /** Whose paper this is. Absent = PostEx. For TCS `cprNumber` is the statement's invoice number. */
+    provider: { type: String, enum: ['postex', 'tcs'] },
     cprNumber: { type: String, required: true },
     cprDate: { type: Date, required: true },
     merchant: { type: String },
@@ -44,8 +56,16 @@ const CourierReceiptSchema = new mongoose.Schema(
       gstPaisa: Number,
       deductionPaisa: Number,
       delivered: Number,
-      returned: Number
+      returned: Number,
+      /** TCS: withheld tax, the extra non-filer tax, the statement's own charges (paisa). */
+      whPaisa: Number,
+      extraWhPaisa: Number,
+      statementChargesPaisa: Number
     },
+    /** TCS: the choice made for the extra non-filer tax when this statement was added (owed · advance · cost). */
+    taxChoice: { type: String },
+    /** TCS: this business took the statement's own charges (notification, rounding) on this journal entry. */
+    statementChargesEntry: { type: mongoose.Schema.ObjectId, ref: 'JournalEntry' },
     rows: { type: [RowSchema], default: [] },
     /** The journal entries made from this receipt (one per time it was added). */
     entries: { type: [mongoose.Schema.ObjectId], ref: 'JournalEntry', default: [] },

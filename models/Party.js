@@ -47,6 +47,8 @@ const PartySchema = new mongoose.Schema(
      * into Meezan"). Remembered from its last invoice so the next one starts there.
      */
     defaultMoneyAccount: { type: mongoose.Schema.ObjectId, ref: 'Account' },
+    /** A TCS courier: which TCS account its statements are for (a hash of the account number), set by the first statement. */
+    statementAccountKey: { type: String },
     /**
      * Courier only: its connection to the courier's own service (PostEx), so a parcel can be booked
      * and tracked without typing. The key is saved encrypted (utils/secretBox.js), hidden from every
@@ -60,6 +62,17 @@ const PartySchema = new mongoose.Schema(
       /** TCS only: the shop's TCS account number, and the service code bookings use (default "O"). */
       accountNumber: { type: String, trim: true },
       serviceCode: { type: String, trim: true },
+      /** TCS only: which TCS service — 'test' (devconnect, parcels are not real) or 'live'. Absent = live. */
+      environment: { type: String, enum: ['test', 'live'] },
+      /** TCS only: when the saved token ends (its own expiry date, read once at save), and the last weekly reminder. */
+      tokenExpiresAt: { type: Date },
+      expiryAlertedAt: { type: Date },
+      /** TCS only: the label — 1 = 3 copies on A4 (default), 2 = 1 copy on A4, 3 = 6×4. */
+      labelType: { type: Number, enum: [1, 2, 3] },
+      /** TCS only: TCS stopped accepting the saved token (replaced in its portal, or expired) — saved again to clear. */
+      needsReconnect: { type: Boolean },
+      /** TCS only: a hash of the account number, to recognise businesses sharing one TCS account. */
+      accountKey: { type: String },
       /** Which of the merchant's pickup addresses (TCS: cost centers) to book from. */
       pickupAddressCode: { type: String, trim: true },
       pickupAddressLabel: { type: String, trim: true },

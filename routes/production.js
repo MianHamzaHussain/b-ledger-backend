@@ -7,6 +7,8 @@ import {
   requirePermission
 } from '../middlewares/permissions.js';
 import advancedResults from '../middlewares/advancedResults.js';
+import { validate } from '../middlewares/validate.js';
+import { batchTakeBackSchema } from '../schemas/production.js';
 import ProductionBatch from '../models/ProductionBatch.js';
 import {
   getBatches,
@@ -14,7 +16,9 @@ import {
   createBatch,
   updateBatch,
   closeBatch,
-  deleteBatch
+  deleteBatch,
+  getTakeBackPreview,
+  takeBackClosedBatch
 } from '../controllers/productionController.js';
 
 const router = express.Router();
@@ -115,16 +119,66 @@ router.post('/:id/close', can('production', 'update'), loadScoped(ProductionBatc
 
 /**
  * @swagger
+ * /production/{id}/take-back-preview:
+ *   get:
+ *     summary: What taking a closed batch back would do (posts nothing)
+ *     description: Each size's stock now and after, the money given back, the material returned — or why it can not be done.
+ *     tags: [Production]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters: [{ in: path, name: id, required: true, schema: { type: string } }]
+ *     responses:
+ *       200: { description: "{ refusal } or { sizes, money, materials }" }
+ *       403: { description: Needs Production batches → Delete }
+ *       404: { description: Not found, or outside your businesses }
+ * /production/{id}/take-back:
+ *   post:
+ *     summary: Take a closed batch back (entered by mistake)
+ *     description: >
+ *       Reverses every entry the batch made, takes its pieces off the shelf, returns its material to the store and keeps the
+ *       batch with who took it back and why. Refused while any piece is sold or held for an order.
+ *     tags: [Production]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters: [{ in: path, name: id, required: true, schema: { type: string } }]
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [reason]
+ *             properties:
+ *               reason: { type: string, minLength: 3, maxLength: 300 }
+ *     responses:
+ *       200: { description: The batch, now Taken back }
+ *       400: { description: Refused, with the reason in words }
+ *       403: { description: Needs Production batches → Delete }
+ *       404: { description: Not found, or outside your businesses }
+ */
+router.get(
+  '/:id/take-back-preview',
+  can('production', 'delete'),
+  loadScoped(ProductionBatch),
+  getTakeBackPreview
+);
+router.post(
+  '/:id/take-back',
+  can('production', 'delete'),
+  loadScoped(ProductionBatch),
+  validate(batchTakeBackSchema),
+  takeBackClosedBatch
+);
+
+/**
+ * @swagger
  * /production/{id}:
  *   get: { summary: Get a batch, tags: [Production], security: [{ bearerAuth: [] }], responses: { 200: { description: Batch } } }
  *   put:
- *     summary: Edit a draft batch, or correct a closed batch's costs (admin only)
+ *     summary: Edit a draft batch, or correct a closed batch (needs Production batches → Delete)
  *     description: >
- *       An open batch is edited freely. A closed batch accepts only changed cost
- *       lines (same variants and quantities) and only from a full-access admin:
- *       its close entry is reversed and the corrected one posted, the variants'
- *       costs re-averaged over remaining stock, and the share on units already
- *       sold trued up in COGS.
+ *       An open batch is edited freely. A closed batch keeps its sizes but its quantities, costs and sale
+ *       prices can be corrected, with a required `reason`, by anyone holding Production batches → Delete: its
+ *       close entry is reversed and the corrected one posted (dated today), the sizes' stock and costs
+ *       re-averaged, and the share on pieces already sold trued up in COGS. Each correction is kept on the batch.
  *     tags: [Production]
  *     security: [{ bearerAuth: [] }]
  *     responses:

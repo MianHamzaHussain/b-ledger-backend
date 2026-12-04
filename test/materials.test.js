@@ -273,7 +273,7 @@ test('correcting a closed batch keeps its material as it was', async () => {
     runHandler(updateBatch, {
       user: admin,
       resource: await ProductionBatch.findById(batchId),
-      body: { lines: [{ variantId, quantity: 20, costLines }] }
+      body: { reason: 'The tailor billed more', lines: [{ variantId, quantity: 20, costLines }] }
     });
 
   await assert.rejects(

@@ -1,0 +1,27 @@
+{
+  "message": "SUCCESS",
+  "data": [
+    {
+      "citycode": "MUX",
+      "cityname": "MULTAN"
+    },
+    {
+      "citycode": "KHI",
+      "cityname": "KARACHI"
+    },
+    {
+      "citycode": "ISB",
+      "cityname": "ISLAMABAD"
+    },
+    {
+      "citycode": "LHE",
+      "cityname": "LAHORE"
+    },
+    {
+      "citycode": "LHE",
+      "cityname": "SHAHDARA"
+    }
+  ],
+  "status": "true",
+  "traceid": "2d414301-e0fd-4473-a014-852f2e0534d8"
+}

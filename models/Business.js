@@ -73,6 +73,12 @@ const BusinessSchema = new mongoose.Schema(
      * TCS has room for only about 50 characters, so a business may prefer the plain text.
      */
     brandOnSlip: { type: Boolean, default: true },
+    /**
+     * Does this business make one size from another (Unstitched → M)? Absent = work it out from its categories
+     * (`stitchesSizesOf`): true when one has an "Unstitched"-like size. Only a stitching business is offered the
+     * production batch's "Stitch from another size".
+     */
+    stitchesSizes: { type: Boolean },
     /** What a new article starts with for "keep selling when out of stock". */
     defaultAllowOversell: { type: Boolean, default: false },
     /**

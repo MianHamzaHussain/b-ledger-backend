@@ -27,7 +27,14 @@ import {
   previewReceipt,
   undoCourierReceipt
 } from '../utils/courierReceipts.js';
-import { readPostexReceipt } from '../utils/couriers/postexReceipt.js';
+import { parsePostexReceipt, pdfTextItems } from '../utils/couriers/postexReceipt.js';
+import { isTcsStatement, parseTcsStatement } from '../utils/couriers/tcsStatement.js';
+import {
+  importTcsStatement,
+  presentTcsPlan,
+  previewTcsStatement,
+  undoTcsStatement
+} from '../utils/tcsStatements.js';
 import { courierPerformance } from '../utils/courierPerformance.js';
 import {
   profitAndLoss,
@@ -798,6 +805,7 @@ export const reverseJournalEntry = asyncHandler(async (req, res, next) => {
   // Undoing a PostEx receipt's entry puts its parcels back as they were, waiting for the receipt again.
   if (entry.source?.kind === JOURNAL_SOURCES.COURIER_RECEIPT) {
     await undoCourierReceipt(entry._id);
+    await undoTcsStatement(entry._id);
   }
   res.status(201).json({ success: true, data: reversal });
 });
@@ -834,10 +842,13 @@ export const getCourierWallet = asyncHandler(async (req, res, next) => {
   if (!wallet) return;
 
   const out = await courierWalletSummary(req.query.business, wallet);
+  const courier = await Party.findById(wallet.courier).select('name integration.provider').lean();
   res.status(200).json({
     success: true,
     data: {
       wallet: { _id: wallet._id, name: wallet.name, courier: wallet.courier },
+      // Whose paper this wallet takes (PostEx's receipt or TCS's statement), so the page names its button right.
+      provider: courier ? providerOfCourier(courier) : null,
       inWallet: fromPaisa(out.walletPaisa),
       owed: fromPaisa(out.owedPaisa),
       charges: fromPaisa(out.pendingChargesPaisa),
@@ -1007,38 +1018,93 @@ const courierOf = async (req, next) => {
   return party;
 };
 
-/** The PDF in the request body, read and checked — or an error saying what is wrong with it. */
-const receiptOf = async (req, next) => {
-  if (!Buffer.isBuffer(req.body) || !req.body.length) {
-    return next(new ErrorResponse('Send the PostEx receipt as a PDF file', 400));
-  }
-  const { receipt, problems } = await readPostexReceipt(req.body);
-  if (!receipt) return next(new ErrorResponse(problems, 400));
-  return receipt;
+/** Which courier's paper a courier party is for, by its connection or (tracked by hand) its name — or null when unknown. */
+const providerOfCourier = party => {
+  if (party.integration?.provider) return party.integration.provider;
+  if (/tcs/i.test(party.name || '')) return 'tcs';
+  if (/post\s*ex/i.test(party.name || '')) return 'postex';
+  return null;
 };
 
 /**
- * @desc   Read a PostEx receipt (PDF body) and say what adding it would do — nothing is posted or changed.
+ * The PDF in the request body, read and checked — or an error saying what is wrong with it. A TCS statement or a PostEx
+ * receipt is told apart by its own title, and one that does not belong to this courier is refused.
+ */
+const fileOf = async (req, courier, next) => {
+  if (!Buffer.isBuffer(req.body) || !req.body.length) {
+    return next(new ErrorResponse('Send the statement or receipt as a PDF file', 400));
+  }
+  let items;
+  try {
+    items = await pdfTextItems(req.body);
+  } catch {
+    return next(new ErrorResponse('This file could not be read as a PDF', 400));
+  }
+  const isTcs = isTcsStatement(items);
+  const forCourier = providerOfCourier(courier);
+  if (isTcs && forCourier === 'postex') {
+    return next(new ErrorResponse("This is a TCS statement — open TCS's wallet to add it.", 400));
+  }
+  if (!isTcs && forCourier === 'tcs') {
+    return next(
+      new ErrorResponse("This is a PostEx receipt — open PostEx's wallet to add it.", 400)
+    );
+  }
+  if (isTcs) {
+    const { statement, problems } = parseTcsStatement(items);
+    return statement ? { kind: 'tcs', statement } : next(new ErrorResponse(problems, 400));
+  }
+  const { receipt, problems } = parsePostexReceipt(items);
+  return receipt ? { kind: 'postex', receipt } : next(new ErrorResponse(problems, 400));
+};
+
+/**
+ * @desc   Read a PostEx receipt or a TCS statement (PDF body) and say what adding it would do — nothing is posted or changed.
  * @route  POST /api/v1/finance/courier-receipts/preview?business=&courier=   (journal:create — scoped)
  */
 export const previewCourierReceipt = asyncHandler(async (req, res, next) => {
   const courier = await courierOf(req, next);
   if (!courier) return;
-  const receipt = await receiptOf(req, next);
-  if (!receipt) return;
+  const file = await fileOf(req, courier, next);
+  if (!file) return;
+  if (file.kind === 'tcs') {
+    const plan = await previewTcsStatement({
+      business: req.query.business,
+      courier,
+      statement: file.statement,
+      taxChoice: req.query.taxChoice,
+      statementCharges: req.query.statementCharges
+    });
+    return res.status(200).json({ success: true, data: presentTcsPlan(plan, file.statement) });
+  }
+  const { receipt } = file;
   const plan = await previewReceipt({ business: req.query.business, courier, receipt });
   res.status(200).json({ success: true, data: presentPlan(plan, receipt) });
 });
 
 /**
- * @desc   Add a PostEx receipt (PDF body) to the courier's wallet, parcel by parcel, with PostEx's own figures.
+ * @desc   Add a PostEx receipt or a TCS statement (PDF body) to the courier's wallet, parcel by parcel, with the courier's own figures.
  * @route  POST /api/v1/finance/courier-receipts?business=&courier=   (journal:create — scoped)
  */
 export const addCourierReceipt = asyncHandler(async (req, res, next) => {
   const courier = await courierOf(req, next);
   if (!courier) return;
-  const receipt = await receiptOf(req, next);
-  if (!receipt) return;
+  const file = await fileOf(req, courier, next);
+  if (!file) return;
+  if (file.kind === 'tcs') {
+    const plan = await importTcsStatement({
+      business: req.query.business,
+      courier,
+      statement: file.statement,
+      taxChoice: req.query.taxChoice,
+      statementCharges: req.query.statementCharges,
+      userId: req.user.id
+    });
+    return res
+      .status(201)
+      .json({ success: true, data: presentTcsPlan(plan, file.statement, plan.entry) });
+  }
+  const { receipt } = file;
   const plan = await importReceipt({
     business: req.query.business,
     courier,

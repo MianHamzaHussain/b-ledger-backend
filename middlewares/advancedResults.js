@@ -1,11 +1,16 @@
+import { buildListFilter } from '../utils/listFilter.js';
+
 /**
  * `defaultSelect` is the lean list projection: a space-separated field list a
  * route declares so the list endpoint returns only what its cards render, never
  * the full document (the detail-by-id endpoint is where everything lives). A
  * client `?select=` still overrides it for the rare bespoke need.
+ *
+ * `defaultSort` applies only when the client sends no `?sort=`. A list whose order must be
+ * total (so paging and previous / next agree) names a tie-breaker, e.g. '-createdAt -_id'.
  */
 const advancedResults =
-  (model, populate, searchFields = ['name'], defaultSelect = null) =>
+  (model, populate, searchFields = ['name'], defaultSelect = null, defaultSort = '-createdAt') =>
   async (req, res, next) => {
     let query;
 
@@ -21,73 +26,7 @@ const advancedResults =
       );
     }
 
-    // Copy req.query
-    const reqQuery = { ...req.query };
-
-    // Fields to exclude
-    const removeFields = ['select', 'sort', 'page', 'limit', 'search'];
-
-    // Loop over removeFields and delete them from reqQuery
-    removeFields.forEach(param => delete reqQuery[param]);
-
-    // Strip Mongo operators supplied by the client. Express' qs parser turns
-    // ?role[$ne]=admin into a real { $ne: ... } object, which would otherwise
-    // reach find() as an operator. Only the bracket syntax handled below
-    // (?age[gte]=20) is allowed to become an operator.
-    const stripOperators = obj => {
-      for (const key of Object.keys(obj)) {
-        if (key.startsWith('$')) {
-          delete obj[key];
-        } else if (obj[key] && typeof obj[key] === 'object') {
-          stripOperators(obj[key]);
-        }
-      }
-    };
-    stripOperators(reqQuery);
-
-    // Generic Search Implementation
-    if (req.query.search) {
-      // Escape regex metacharacters — user input is a literal, not a pattern.
-      // Unescaped, "(((" is a syntax error and ".*.*.*" is a ReDoS vector.
-      const escaped = String(req.query.search).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const searchRegex = { $regex: escaped, $options: 'i' };
-
-      if (searchFields.length > 1) {
-        reqQuery.$or = searchFields.map(field => ({ [field]: searchRegex }));
-      } else {
-        reqQuery[searchFields[0]] = searchRegex;
-      }
-    }
-
-    // Create query string
-    // Standardize query keys: un-flatten 'field[op]' -> { field: { op: value } }
-    Object.keys(reqQuery).forEach(key => {
-      const match = key.match(/^(\w+)\[(\w+)\]$/);
-      if (match) {
-        const field = match[1];
-        const operator = match[2];
-        if (!reqQuery[field] || typeof reqQuery[field] !== 'object') {
-          reqQuery[field] = {};
-        }
-        reqQuery[field][operator] = reqQuery[key];
-        delete reqQuery[key];
-      }
-    });
-
-    let queryStr = JSON.stringify(reqQuery);
-
-    // Create operators ($gt, $gte, etc)
-    // Note: Date strings (e.g., '2025-12-19') are treated as UTC 00:00 by Mongoose/MongoDB.
-    queryStr = queryStr.replace(/\b(gt|gte|lt|lte|in)\b/g, match => `$${match}`);
-
-    // Merge the scope filter set by can(). $and rather than spread: the scope
-    // fragment can contain the same keys as the user's query (notably _id),
-    // and a spread would let the client's value silently win.
-    let queryObj = JSON.parse(queryStr);
-
-    if (Object.keys(req.accessFilter).length) {
-      queryObj = { $and: [queryObj, req.accessFilter] };
-    }
+    const queryObj = buildListFilter(req.query, req.accessFilter, searchFields);
 
     // Finding resource
     query = model.find(queryObj);
@@ -104,7 +43,7 @@ const advancedResults =
       const sortBy = req.query.sort.split(',').join(' ');
       query = query.sort(sortBy);
     } else {
-      query = query.sort('-createdAt');
+      query = query.sort(defaultSort);
     }
 
     // Pagination

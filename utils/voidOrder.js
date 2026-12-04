@@ -84,6 +84,14 @@ export const stockToPutBack = order => {
 export const refusalFor = async order => {
   if (order.status === ORDER_STATUS.VOIDED) return 'This order was already taken back';
 
+  // A size change (utils/sentSize.js) moves stock and may post an entry: wait for it to finish.
+  if (
+    order.sizeChangingAt &&
+    new Date(order.sizeChangingAt).getTime() > Date.now() - CLAIM_STALE_MS
+  ) {
+    return "This order's size is being changed — try again in a moment";
+  }
+
   if (
     order.status === ORDER_STATUS.EXCHANGED ||
     order.exchangedFor ||
@@ -211,10 +219,21 @@ export const voidOrder = async (order, { reason, userId }) => {
     {
       _id: order._id,
       status: { $ne: ORDER_STATUS.VOIDED },
-      $or: [
-        { voidingAt: { $exists: false } },
-        { voidingAt: null },
-        { voidingAt: { $lt: new Date(now - CLAIM_STALE_MS) } }
+      $and: [
+        {
+          $or: [
+            { voidingAt: { $exists: false } },
+            { voidingAt: null },
+            { voidingAt: { $lt: new Date(now - CLAIM_STALE_MS) } }
+          ]
+        },
+        {
+          $or: [
+            { sizeChangingAt: { $exists: false } },
+            { sizeChangingAt: null },
+            { sizeChangingAt: { $lt: new Date(now - CLAIM_STALE_MS) } }
+          ]
+        }
       ]
     },
     { $set: { voidingAt: now } },

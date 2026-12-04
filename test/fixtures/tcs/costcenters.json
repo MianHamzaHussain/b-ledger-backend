@@ -1,0 +1,36 @@
+{
+  "detail": [
+    {
+      "costcentercode": "00090",
+      "costcentercity": "KARACHI",
+      "costcentername": "<scrubbed>",
+      "phoneno": "<scrubbed>",
+      "email": "<scrubbed>",
+      "pickupaddress": "<scrubbed>",
+      "returnaddress": "<scrubbed>",
+      "printonlabel": "Y"
+    },
+    {
+      "costcentercode": "00a36d4d-e548-4cf7-a",
+      "costcentercity": "KARACHI",
+      "costcentername": "<scrubbed>",
+      "phoneno": "<scrubbed>",
+      "email": "<scrubbed>",
+      "pickupaddress": "<scrubbed>",
+      "returnaddress": "<scrubbed>",
+      "printonlabel": "Y"
+    },
+    {
+      "costcentercode": "01234",
+      "costcentercity": "KARACHI",
+      "costcentername": "<scrubbed>",
+      "phoneno": "<scrubbed>",
+      "email": "<scrubbed>",
+      "pickupaddress": "<scrubbed>",
+      "returnaddress": "<scrubbed>",
+      "printonlabel": "Y"
+    }
+  ],
+  "message": "success",
+  "traceid": "51371b3b-07ba-415e-8ce5-96c141ec03a0"
+}

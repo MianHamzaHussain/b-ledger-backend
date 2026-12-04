@@ -159,3 +159,41 @@ export const reholdShipped = async items => {
     );
   }
 };
+
+/**
+ * Change one size's stock and cost atomically. `change(variant)` returns the
+ * signed `{ qty, costPrice }` to apply, computed from the CURRENT row; the write
+ * only lands if stock and cost are still what was read (two receipts, or a sale
+ * racing a send-back, can't both act on the same last piece). A lost race re-reads.
+ * `totalStock` is kept in step here because this write bypasses the save hook.
+ *
+ * Resolves `{ before, after }` for that size.
+ */
+export const changeVariant = async (productId, variantId, change) => {
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const product = await Product.findOne(
+      { _id: productId, 'variants._id': variantId },
+      { 'variants.$': 1 }
+    ).lean();
+    const before = product?.variants?.[0];
+    if (!before) throw new ErrorResponse('That article or size is no longer there', 404);
+
+    const { qty, costPrice } = change(before);
+    const result = await Product.updateOne(
+      {
+        _id: productId,
+        variants: {
+          $elemMatch: { _id: variantId, stock: before.stock, costPrice: before.costPrice }
+        }
+      },
+      {
+        $set: { 'variants.$.costPrice': costPrice },
+        $inc: { 'variants.$.stock': qty, totalStock: qty }
+      }
+    );
+    if (result.modifiedCount === 1) {
+      return { before, after: { stock: before.stock + qty, costPrice } };
+    }
+  }
+  throw new ErrorResponse('That size is being changed right now — try again', 409);
+};
