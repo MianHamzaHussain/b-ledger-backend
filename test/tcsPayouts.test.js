@@ -28,6 +28,9 @@ import { encryptSecret } from '../utils/secretBox.js';
 import { recordTcsPayouts, tcsPayoutDeps, undoTcsPayment } from '../utils/tcsPayouts.js';
 import { canReverseInBooks } from '../utils/khataReverse.js';
 import { JOURNAL_SOURCES } from '../utils/constants.js';
+import fs from 'node:fs';
+import { parseTcsStatement } from '../utils/couriers/tcsStatement.js';
+import { importTcsStatement, previewTcsStatement } from '../utils/tcsStatements.js';
 
 /**
  * TCS's own payment figures recorded into its wallet by themselves. A fake TCS answers Payment/status from a table the test
@@ -113,9 +116,9 @@ async function setup({ on = true, choice } = {}) {
 let seq = 0;
 let cnSeq = 774888727000;
 const newCn = () => String((cnSeq += 1));
-async function place(ctx, cod, { until = 'delivered' } = {}) {
+async function place(ctx, cod, { until = 'delivered', cn: given } = {}) {
   seq += 1;
-  const cn = newCn();
+  const cn = given ?? newCn();
   const made = await runHandler(createOrder, {
     body: orderCreateSchema.parse({
       business: String(ctx.biz._id),
@@ -450,4 +453,100 @@ test('C1 saving the connection accepts recording payments and the extra-tax choi
   assert.equal(res.body.data.extraTaxChoice, 'advance');
   const { courierConnectionSchema } = await import('../schemas/parties.js');
   assert.equal(courierConnectionSchema.safeParse({ extraTaxChoice: 'nonsense' }).success, false);
+});
+
+// ── the statement after TCS's own figures ─────────────────────────────────────────────────────────────
+
+const { statement } = parseTcsStatement(
+  JSON.parse(
+    fs.readFileSync(new URL('./fixtures/tcs-statement-2026-11.json', import.meta.url), 'utf8')
+  )
+);
+const rowOf = suffix => statement.rows.find(r => r.tracking.endsWith(suffix)).tracking;
+const addStatement = async (ctx, options = {}) =>
+  importTcsStatement({
+    business: ctx.biz._id,
+    courier: await Party.findById(ctx.courier._id),
+    statement,
+    userId,
+    ...options
+  });
+
+test('S1 a statement after the API: the COD part and an exact charge post nothing, and both parts become final', async () => {
+  const ctx = await setup();
+  const cn = rowOf('756');
+  const { id } = await place(ctx, 600000, { cn });
+  fakeTcs({ [cn]: row(cn, { paid: true }) });
+  await run();
+  const before = await books(ctx);
+  const entries = await JournalEntry.countDocuments();
+  await addStatement(ctx);
+  const mine = moved(before, await books(ctx));
+  assert.equal(mine.WALLET ?? 0, 0);
+  assert.equal(mine[CODES.DELIVERY_CHARGES] ?? 0, 0);
+  assert.equal(await JournalEntry.countDocuments(), entries, 'no entry when nothing differs');
+  const order = await Order.findById(id);
+  assert.equal(order.courierBooking.tcsStatement.cod, statement.invoiceNumber);
+  assert.equal(order.courierBooking.tcsStatement.charge, statement.invoiceNumber);
+});
+
+test('S2 a charge TCS billed 90 paisa higher on the statement: only the difference posts, named', async () => {
+  const ctx = await setup();
+  const cn = rowOf('757');
+  const { id } = await place(ctx, 800000, { cn });
+  fakeTcs({
+    [cn]: row(cn, {
+      paid: true,
+      amount: 8000,
+      gst: 160,
+      it: 160,
+      extra: 160,
+      delivery: 328,
+      salesTax: 52.62
+    })
+  });
+  await run();
+  const before = await books(ctx);
+  const plan = await previewTcsStatement({
+    business: ctx.biz._id,
+    courier: await Party.findById(ctx.courier._id),
+    statement
+  });
+  const mine = plan.rows.filter(r => r.tracking === cn);
+  assert.deepEqual(mine.map(r => r.case).sort(), ['chargeDiff', 'topup']);
+  await addStatement(ctx);
+  const delta = moved(before, await books(ctx));
+  assert.equal(delta[CODES.DELIVERY_CHARGES], 90);
+  assert.equal(delta.WALLET, -90);
+  const order = await Order.findById(id);
+  assert.equal(order.deliveryChargePaisa, 38152);
+  assert.equal(order.courierBooking.tcsStatement.charge, statement.invoiceNumber);
+  const diff = await JournalEntry.findOne({ 'source.kind': JOURNAL_SOURCES.COURIER_RECEIPT });
+  assert.ok(diff.lines.some(l => /Courier charge difference/.test(l.label)));
+});
+
+test('S3 a parcel a courier invoice paid into a bank still waits with its own sentence', async () => {
+  const ctx = await setup();
+  const cn = rowOf('756');
+  const { id } = await place(ctx, 600000, { cn });
+  const invoice = await JournalEntry.create({
+    business: ctx.biz._id,
+    date: new Date(),
+    memo: 'courier invoice',
+    source: { kind: JOURNAL_SOURCES.COURIER_INVOICE },
+    lines: [],
+    createdBy: userId
+  }).catch(() => null);
+  await Order.updateOne(
+    { _id: id },
+    { $set: { paymentStatus: 'paid', courierSettlement: invoice?._id ?? ctx.biz._id } }
+  );
+  const plan = await previewTcsStatement({
+    business: ctx.biz._id,
+    courier: await Party.findById(ctx.courier._id),
+    statement
+  });
+  const cod = plan.rows.find(r => r.tracking === cn && r.part === 'cod');
+  assert.equal(cod.outcome, 'pending');
+  assert.match(cod.reason, /Already recorded as paid by a courier invoice/);
 });

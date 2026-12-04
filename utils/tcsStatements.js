@@ -72,7 +72,8 @@ export const snapshot = order => ({
   walletChargeEntry: order.courierBooking?.walletChargeEntry ?? null,
   walletChargedAt: order.courierBooking?.walletChargedAt ?? null,
   tcsCod: order.courierBooking?.tcsStatement?.cod ?? null,
-  tcsCharge: order.courierBooking?.tcsStatement?.charge ?? null
+  tcsCharge: order.courierBooking?.tcsStatement?.charge ?? null,
+  tcsPaidCharge: order.courierBooking?.tcsPaid?.chargePaisa ?? null
 });
 
 const FIELD_OF = {
@@ -88,7 +89,8 @@ const FIELD_OF = {
   walletChargeEntry: 'courierBooking.walletChargeEntry',
   walletChargedAt: 'courierBooking.walletChargedAt',
   tcsCod: 'courierBooking.tcsStatement.cod',
-  tcsCharge: 'courierBooking.tcsStatement.charge'
+  tcsCharge: 'courierBooking.tcsStatement.charge',
+  tcsPaidCharge: 'courierBooking.tcsPaid.chargePaisa'
 };
 
 /** The update that puts a parcel back as `previous` says (a null means it had none). Only the fields this part changed. */
@@ -97,7 +99,7 @@ export const restoreUpdate = (previous, part) => {
   const $unset = {};
   const keys = Object.keys(FIELD_OF).filter(k =>
     part === 'cod'
-      ? !['returnChargePaisa', 'returnChargeEntry', 'tcsCharge'].includes(k)
+      ? !['returnChargePaisa', 'returnChargeEntry', 'tcsCharge', 'tcsPaidCharge'].includes(k)
       : ![
           'paymentStatus',
           'courierSettlement',
@@ -309,7 +311,7 @@ export const planTcsStatement = async ({
   const entryIds = [
     ...new Set(
       orders
-        .flatMap(o => [o.saleEntry, o.courierSettlement])
+        .flatMap(o => [o.saleEntry, o.courierSettlement, o.courierBooking?.walletChargeEntry])
         .filter(Boolean)
         .map(String)
     )
@@ -400,7 +402,13 @@ export const planTcsStatement = async ({
           `B Ledger says ${order.status}. Mark #${order.orderNumber} delivered first, then add this statement again.`
         );
       }
-      if (order.paymentStatus !== PAYMENT_STATUS.UNPAID || order.courierSettlement) {
+      // TCS's own payment figures already put this COD on the wallet: the statement only tops up what differs.
+      const apiPaid = Boolean(
+        order.courierBooking?.tcsPaid?.cod &&
+        entryMap.get(String(order.courierSettlement))?.source?.kind ===
+          JOURNAL_SOURCES.COURIER_PAYMENT
+      );
+      if (!apiPaid && (order.paymentStatus !== PAYMENT_STATUS.UNPAID || order.courierSettlement)) {
         return wait(
           withOrder,
           order.courierBooking?.cprNumber
@@ -413,6 +421,24 @@ export const planTcsStatement = async ({
           withOrder,
           `TCS collected ${money(row.codPaisa)} but the order says ${money(toPaisa(order.codAmount))} — fix the order, then add this statement again.`
         );
+      }
+      if (apiPaid) {
+        const earlier = order.courierBooking.walletPaisa ?? 0;
+        const diff = codWallet - earlier;
+        const text = `TCS statement against its earlier payment figures · ${row.tracking}`;
+        post(lines, wallet?._id ?? null, diff, text);
+        post(lines, taxAccount._id, -diff, text);
+        walletChange += diff;
+        return finish('topup', {
+          appPaisa: 0,
+          update: () => ({
+            $set: {
+              'courierBooking.tcsStatement.cod': invoice,
+              'courierBooking.walletPaisa': codWallet,
+              'courierBooking.settlementDate': reportingDate
+            }
+          })
+        });
       }
       const bookedCharge = bookedChargeOf(order, entryMap, DC);
       const tcsOwnCharge = tcsChargeDone(order);
@@ -475,6 +501,31 @@ export const planTcsStatement = async ({
       );
     }
     const charge = codRow ? chargePaisa : Math.max(0, -row.netPaisa);
+    // TCS's own payment figures already put this charge on the wallet: the statement only books the paisa that differ.
+    const chargeEntryKind = entryMap.get(String(order.courierBooking?.walletChargeEntry))?.source
+      ?.kind;
+    if (
+      order.courierBooking?.tcsPaid?.charge &&
+      chargeEntryKind === JOURNAL_SOURCES.COURIER_PAYMENT
+    ) {
+      const earlier = order.courierBooking.tcsPaid.chargePaisa ?? 0;
+      const diff = charge - earlier;
+      const text = `Courier charge difference · ${row.tracking}`;
+      post(lines, (returned ? RC : DC)._id, diff, text);
+      post(lines, wallet?._id ?? null, -diff, text);
+      walletChange -= diff;
+      const chargeField = returned ? 'returnChargePaisa' : 'deliveryChargePaisa';
+      return finish('chargeDiff', {
+        appPaisa: 0,
+        update: () => ({
+          $set: {
+            'courierBooking.tcsStatement.charge': invoice,
+            [chargeField]: charge,
+            'courierBooking.tcsPaid.chargePaisa': charge
+          }
+        })
+      });
+    }
     const posting = chargePartPosting({
       order,
       tracking: row.tracking,
@@ -857,6 +908,9 @@ export const presentTcsPlan = (plan, statement, entry = null) => ({
     outcome: r.outcome,
     before: Boolean(r.before),
     case: r.case ?? null,
+    // Paid earlier by TCS's own figures; the statement only adds the difference.
+    fromApi: r.case === 'topup' || r.case === 'chargeDiff',
+    walletChange: fromPaisa(r.walletChangePaisa ?? 0),
     reason: r.reason ?? null,
     orderNumber: r.orderNumber ?? null,
     cod: fromPaisa(r.codPaisa),
