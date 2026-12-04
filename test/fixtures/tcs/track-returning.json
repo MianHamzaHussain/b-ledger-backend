@@ -1,0 +1,115 @@
+{
+  "shipmentinfo": [
+    {
+      "consignmentno": "774888727779",
+      "bookingdate": "Nov 27, 2026",
+      "shipper": "<scrubbed>",
+      "consignee": "<scrubbed>",
+      "origin": "FAISALABAD",
+      "origincountry": "PAK",
+      "destination": "KARACHI",
+      "destinationcountry": "PAK",
+      "referenceno": "NAKSH"
+    }
+  ],
+  "deliveryinfo": [
+    {
+      "consignmentno": "774888727779",
+      "station": "KARACHI",
+      "datetime": "Wednesday Dec 02, 2026 16:07",
+      "recievedby": null,
+      "status": "Returned To TCS Origin",
+      "code": "RO",
+      "allowshow": "Y"
+    },
+    {
+      "consignmentno": "774888727779",
+      "station": "KARACHI",
+      "datetime": "Tuesday Dec 01, 2026 20:46",
+      "recievedby": null,
+      "status": "Receiver Refused To Accept Shipment",
+      "code": "RD",
+      "allowshow": "Y"
+    },
+    {
+      "consignmentno": "774888727779",
+      "station": "KARACHI",
+      "datetime": "Monday Nov 30, 2026 15:29",
+      "recievedby": null,
+      "status": "On Hold at TCS Facility",
+      "code": "OH",
+      "allowshow": "Y"
+    }
+  ],
+  "checkpoints": [
+    {
+      "consignmentno": "774888727779",
+      "datetime": "Wednesday Dec 2, 2026 22:52",
+      "recievedby": "<scrubbed>",
+      "status": "Departed From TCS Facility"
+    },
+    {
+      "consignmentno": "774888727779",
+      "datetime": "Wednesday Dec 02, 2026 16:07",
+      "recievedby": null,
+      "status": "Shipment Returned To Origin (For further info, please contact Customer Services via 021-111-123-456 or email customerservices@tcs.com.pk)"
+    },
+    {
+      "consignmentno": "774888727779",
+      "datetime": "Tuesday Dec 01, 2026 20:46",
+      "recievedby": null,
+      "status": "Recipient refused to accept (For further info, please contact Customer Services via 021-111-123-456 or email customerservices@tcs.com.pk)"
+    },
+    {
+      "consignmentno": "774888727779",
+      "datetime": "Tuesday Dec 01, 2026 11:29",
+      "recievedby": null,
+      "status": "Out For Delivery"
+    },
+    {
+      "consignmentno": "774888727779",
+      "datetime": "Monday Nov 30, 2026 15:29",
+      "recievedby": null,
+      "status": "Shipment pending at destination"
+    },
+    {
+      "consignmentno": "774888727779",
+      "datetime": "Monday Nov 30, 2026 08:10",
+      "recievedby": "<scrubbed>",
+      "status": "Arrived at TCS Facility"
+    },
+    {
+      "consignmentno": "774888727779",
+      "datetime": "Saturday Nov 28, 2026 08:20",
+      "recievedby": "<scrubbed>",
+      "status": "Departed From TCS Facility"
+    },
+    {
+      "consignmentno": "774888727779",
+      "datetime": "Saturday Nov 28, 2026 08:01",
+      "recievedby": "<scrubbed>",
+      "status": "Arrived at TCS Facility"
+    },
+    {
+      "consignmentno": "774888727779",
+      "datetime": "Friday Nov 27, 2026 19:59",
+      "recievedby": "<scrubbed>",
+      "status": "Departed From TCS Facility"
+    },
+    {
+      "consignmentno": "774888727779",
+      "datetime": "Friday Nov 27, 2026 19:06",
+      "recievedby": "<scrubbed>",
+      "status": "Arrived at TCS Facility"
+    },
+    {
+      "consignmentno": "774888727779",
+      "datetime": "Friday Nov 27, 2026 18:30",
+      "recievedby": "<scrubbed>",
+      "status": "Shipment Picked Up"
+    }
+  ],
+  "shipmentsummary": "Dear Customer\nDelivery attempted on the address but remains undelivered due to Order Cancelled.",
+  "message": "SUCCESS",
+  "traceid": "b0e0b843-aae4-4c9d-83da-0dbd9c3eca27"
+}

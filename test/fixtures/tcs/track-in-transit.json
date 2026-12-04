@@ -1,0 +1,57 @@
+{
+  "shipmentinfo": [
+    {
+      "consignmentno": "774888727789",
+      "bookingdate": "Nov 30, 2026",
+      "shipper": "<scrubbed>",
+      "consignee": "<scrubbed>",
+      "origin": "FAISALABAD",
+      "origincountry": "PAK",
+      "destination": "KARACHI",
+      "destinationcountry": "PAK",
+      "referenceno": "ABGEEN"
+    }
+  ],
+  "deliveryinfo": null,
+  "checkpoints": [
+    {
+      "consignmentno": "774888727789",
+      "datetime": "Friday Dec 4, 2026 01:38",
+      "recievedby": "<scrubbed>",
+      "status": "Arrived at TCS Facility"
+    },
+    {
+      "consignmentno": "774888727789",
+      "datetime": "Thursday Dec 3, 2026 03:48",
+      "recievedby": "<scrubbed>",
+      "status": "Departed From TCS Facility"
+    },
+    {
+      "consignmentno": "774888727789",
+      "datetime": "Thursday Dec 3, 2026 01:09",
+      "recievedby": "<scrubbed>",
+      "status": "Arrived at TCS Facility"
+    },
+    {
+      "consignmentno": "774888727789",
+      "datetime": "Monday Nov 30, 2026 21:34",
+      "recievedby": "<scrubbed>",
+      "status": "Departed From TCS Facility"
+    },
+    {
+      "consignmentno": "774888727789",
+      "datetime": "Monday Nov 30, 2026 21:15",
+      "recievedby": "<scrubbed>",
+      "status": "Arrived at TCS Facility"
+    },
+    {
+      "consignmentno": "774888727789",
+      "datetime": "Monday Nov 30, 2026 19:31",
+      "recievedby": "<scrubbed>",
+      "status": "Shipment Picked Up"
+    }
+  ],
+  "shipmentsummary": "Dear Customer\nYour shipment is in Transit\n\nPlease contact Customer Services via Call At UAN # 021-111-123-456 or Email At customerservices@tcs.com.pk",
+  "message": "SUCCESS",
+  "traceid": "966d9f45-a9c8-4ac0-97a9-060a4f4dfe71"
+}

@@ -72,6 +72,24 @@ test('delivered: the order is delivered the normal way, with the courier’s fee
   assert.equal(fresh.statusHistory.at(-1).note, 'Confirmed from the courier’s status');
 });
 
+test('a charge filled in from TCS says so on the order, so it is checked against TCS’s statement', async () => {
+  const made = await ready({
+    transactionStatus: 'Delivered',
+    transactionFee: 186,
+    transactionTax: 29.9,
+    transactionStatusHistory: hist(['0005', 'Delivered'])
+  });
+  // The booking was made through TCS's adapter in real use; here only the provider the order remembers matters.
+  await Order.updateOne({ _id: made.order._id }, { 'courierBooking.provider': 'tcs' });
+  await confirm(made);
+  const fresh = await Order.findById(made.order._id);
+  assert.equal(fresh.deliveryChargePaisa, 21590);
+  assert.match(
+    fresh.statusHistory.at(-1).note,
+    /^Confirmed from the courier’s status · charge Rs 215.9 filled in from TCS \(delivery incl\. fuel \+ sales tax\) — check it against TCS’s statement$/
+  );
+});
+
 test('the confirm list names each parcel with the fee that will be filled in', async () => {
   const made = await ready({
     transactionStatus: 'Delivered',

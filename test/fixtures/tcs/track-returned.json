@@ -1,0 +1,127 @@
+{
+  "shipmentinfo": [
+    {
+      "consignmentno": "774888727767",
+      "bookingdate": "Nov 26, 2026",
+      "shipper": "<scrubbed>",
+      "consignee": "<scrubbed>",
+      "origin": "FAISALABAD",
+      "origincountry": "PAK",
+      "destination": "LAHORE",
+      "destinationcountry": "PAK",
+      "referenceno": "ABGEEN"
+    }
+  ],
+  "deliveryinfo": [
+    {
+      "consignmentno": "774888727767",
+      "station": "FAISALABAD",
+      "datetime": "Wednesday Dec 02, 2026 13:38",
+      "recievedby": null,
+      "status": "Returned To Sender",
+      "code": "RS",
+      "allowshow": "Y"
+    },
+    {
+      "consignmentno": "774888727767",
+      "station": "LAHORE",
+      "datetime": "Sunday Nov 29, 2026 16:45",
+      "recievedby": null,
+      "status": "Returned To TCS Origin",
+      "code": "RO",
+      "allowshow": "Y"
+    },
+    {
+      "consignmentno": "774888727767",
+      "station": "LAHORE",
+      "datetime": "Saturday Nov 28, 2026 17:15",
+      "recievedby": null,
+      "status": "Receiver Refused To Accept Shipment",
+      "code": "RD",
+      "allowshow": "Y"
+    }
+  ],
+  "checkpoints": [
+    {
+      "consignmentno": "774888727767",
+      "datetime": "Wednesday Dec 02, 2026 13:38",
+      "recievedby": null,
+      "status": "Shipment Returned To Shipper (For further info, please contact Customer Services via 021-111-123-456 or email customerservices@tcs.com.pk)"
+    },
+    {
+      "consignmentno": "774888727767",
+      "datetime": "Wednesday Dec 02, 2026 10:39",
+      "recievedby": null,
+      "status": "Out For Delivery"
+    },
+    {
+      "consignmentno": "774888727767",
+      "datetime": "Monday Nov 30, 2026 08:21",
+      "recievedby": "<scrubbed>",
+      "status": "Arrived at TCS Facility"
+    },
+    {
+      "consignmentno": "774888727767",
+      "datetime": "Sunday Nov 29, 2026 16:45",
+      "recievedby": "<scrubbed>",
+      "status": "Departed From TCS Facility"
+    },
+    {
+      "consignmentno": "774888727767",
+      "datetime": "Sunday Nov 29, 2026 16:45",
+      "recievedby": null,
+      "status": "Out For Delivery"
+    },
+    {
+      "consignmentno": "774888727767",
+      "datetime": "Sunday Nov 29, 2026 16:45",
+      "recievedby": null,
+      "status": "Shipment Returned To Origin (For further info, please contact Customer Services via 021-111-123-456 or email customerservices@tcs.com.pk)"
+    },
+    {
+      "consignmentno": "774888727767",
+      "datetime": "Saturday Nov 28, 2026 17:15",
+      "recievedby": null,
+      "status": "Recipient refused to accept (For further info, please contact Customer Services via 021-111-123-456 or email customerservices@tcs.com.pk)"
+    },
+    {
+      "consignmentno": "774888727767",
+      "datetime": "Saturday Nov 28, 2026 09:23",
+      "recievedby": null,
+      "status": "Out For Delivery"
+    },
+    {
+      "consignmentno": "774888727767",
+      "datetime": "Friday Nov 27, 2026 09:55",
+      "recievedby": "<scrubbed>",
+      "status": "Arrived at TCS Facility"
+    },
+    {
+      "consignmentno": "774888727767",
+      "datetime": "Friday Nov 27, 2026 03:05",
+      "recievedby": "<scrubbed>",
+      "status": "Departed From TCS Facility"
+    },
+    {
+      "consignmentno": "774888727767",
+      "datetime": "Thursday Nov 26, 2026 21:41",
+      "recievedby": "<scrubbed>",
+      "status": "Departed From TCS Facility"
+    },
+    {
+      "consignmentno": "774888727767",
+      "datetime": "Thursday Nov 26, 2026 21:34",
+      "recievedby": "<scrubbed>",
+      "status": "Arrived at TCS Facility"
+    },
+    {
+      "consignmentno": "774888727767",
+      "datetime": "Thursday Nov 26, 2026 17:00",
+      "recievedby": "<scrubbed>",
+      "status": "Shipment Picked Up"
+    }
+  ],
+  "shipmentsummary": "Your shipment is return",
+  "message": "SUCCESS",
+  "traceid": "b87b6058-196c-452e-9bb5-66c96304edd9"
+}

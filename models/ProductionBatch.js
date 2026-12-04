@@ -103,6 +103,31 @@ BatchLineSchema.virtual('unitCostPaisa').get(function () {
 BatchLineSchema.set('toJSON', { virtuals: true });
 BatchLineSchema.set('toObject', { virtuals: true });
 
+/** One correction of a closed batch: when, by whom, why, what moved per size and which entries it posted. */
+const CorrectionSchema = new mongoose.Schema(
+  {
+    at: { type: Date, required: true },
+    by: { type: mongoose.Schema.ObjectId, ref: 'User' },
+    reason: { type: String, maxlength: 300 },
+    lines: [
+      new mongoose.Schema(
+        {
+          variantLabel: String,
+          qtyFrom: Number,
+          qtyTo: Number,
+          costFromPaisa: Number,
+          costToPaisa: Number,
+          saleFrom: Number,
+          saleTo: Number
+        },
+        { _id: false }
+      )
+    ],
+    entries: [{ type: mongoose.Schema.ObjectId, ref: 'JournalEntry' }]
+  },
+  { _id: true }
+);
+
 const ProductionBatchSchema = new mongoose.Schema(
   {
     business: {
@@ -131,7 +156,7 @@ const ProductionBatchSchema = new mongoose.Schema(
     sourceVariantId: { type: mongoose.Schema.ObjectId },
     sourceVariantLabel: { type: String },
 
-    status: { type: String, enum: ['open', 'closed'], default: 'open' },
+    status: { type: String, enum: ['open', 'closed', 'taken-back'], default: 'open' },
 
     // ── Denormalised for the lean list (kept in step in pre-save) ──────────
     /** Total units across all lines. */
@@ -141,6 +166,22 @@ const ProductionBatchSchema = new mongoose.Schema(
 
     closeEntry: { type: mongoose.Schema.ObjectId, ref: 'JournalEntry' },
     closedAt: { type: Date },
+
+    /** Held while a correction or a take-back runs, so two taps cannot both act. Stale after 10 minutes. */
+    correctingAt: { type: Date },
+    /** Set when a closed batch is taken back (entered by mistake): the record stays, who did it and why. */
+    takenBack: {
+      type: new mongoose.Schema(
+        {
+          by: { type: mongoose.Schema.ObjectId, ref: 'User' },
+          at: { type: Date },
+          reason: { type: String, maxlength: 300 }
+        },
+        { _id: false }
+      )
+    },
+    /** What each correction of this closed batch changed — never edited in place, the history keeps what it was. */
+    corrections: { type: [CorrectionSchema], default: [] },
 
     createdBy: { type: mongoose.Schema.ObjectId, ref: 'User', required: true },
     updatedBy: { type: mongoose.Schema.ObjectId, ref: 'User' }

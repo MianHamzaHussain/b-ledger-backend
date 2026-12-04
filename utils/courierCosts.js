@@ -66,6 +66,8 @@ const INVOICE_KINDS = new Set([JOURNAL_SOURCES.COURIER_INVOICE, JOURNAL_SOURCES.
 const loadReceiptRows = async (business, orderIds, trackings) => {
   const docs = await CourierReceipt.find({
     business,
+    // PostEx's own figures only: a TCS statement's rows are not shipping and GST.
+    provider: { $ne: 'tcs' },
     $or: [
       { 'rows.order': { $in: orderIds } },
       ...(trackings.length ? [{ 'rows.tracking': { $in: trackings } }] : [])

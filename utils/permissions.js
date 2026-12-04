@@ -175,7 +175,7 @@ export const RESOURCES = {
       read: 'see batches and their costs',
       create: 'start a new batch',
       update: 'change a batch and close it into stock',
-      delete: 'remove a batch that is not closed yet'
+      delete: 'remove a draft batch, or correct or take back a closed one'
     },
     scopable: true,
     ownFilter: user => ({ business: { $in: user.assignedBusinesses || [] } })

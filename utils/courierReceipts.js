@@ -542,7 +542,8 @@ export const importReceipt = async ({ business, courier, receipt, userId }) => {
  * exactly what it was, and its row waits again — so the receipt can be added again after the cause is fixed.
  */
 export const undoCourierReceipt = async entryId => {
-  const doc = await CourierReceipt.findOne({ entries: entryId });
+  // A TCS statement is undone by utils/tcsStatements.js (its own parts and markers).
+  const doc = await CourierReceipt.findOne({ entries: entryId, provider: { $ne: 'tcs' } });
   if (!doc) return;
   const rows = doc.rows.filter(r => String(r.entry) === String(entryId));
   await Promise.all(
@@ -567,6 +568,7 @@ export const listReceipts = async ({ business, courier }) => {
     .lean();
   return docs.map(d => ({
     _id: d._id,
+    provider: d.provider ?? 'postex',
     cprNumber: d.cprNumber,
     cprDate: d.cprDate,
     merchant: d.merchant,

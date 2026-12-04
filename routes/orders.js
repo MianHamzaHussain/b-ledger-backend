@@ -9,7 +9,7 @@ import {
   requirePermission
 } from '../middlewares/permissions.js';
 import advancedResults from '../middlewares/advancedResults.js';
-import { validate } from '../middlewares/validate.js';
+import { validate, validateQuery } from '../middlewares/validate.js';
 import {
   orderCreateSchema,
   orderUpdateSchema,
@@ -33,6 +33,9 @@ import {
   orderAirwayBillsSchema,
   orderPartialReturnSchema,
   orderVoidSchema,
+  orderSentSizeSchema,
+  orderSizeOptionsQuerySchema,
+  orderSentSizePreviewQuerySchema,
   orderMoneySchema,
   orderRefundSchema,
   orderCreditSchema,
@@ -46,6 +49,7 @@ import { ORDER_LIST_FIELDS, ORDER_SEARCH_FIELDS } from '../utils/orderListFields
 import {
   getOrders,
   getOrder,
+  getOrderNeighbours,
   createOrder,
   updateOrder,
   exchangeReturn,
@@ -68,6 +72,9 @@ import {
   addOrderRefund,
   deleteOrderMoney,
   getVoidPreview,
+  getSizeOptions,
+  getSentSizePreview,
+  sentDifferentSize,
   voidOrderById,
   getPriceHint,
   getOrderSummary,
@@ -406,6 +413,32 @@ router.post(
  */
 /**
  * @swagger
+ * /orders/{id}/neighbours:
+ *   get:
+ *     summary: The orders just before and after this one in the filtered Orders list
+ *     description: >
+ *       Takes the same query as the list (status, search, dates, brand, …) and walks it by cursor on
+ *       (createdAt, _id), so it works past page 25 and when this order no longer matches the filter.
+ *       `prev` is the row above (newer), `next` the row below (older). Only `_id` and `orderNumber`.
+ *     tags: [Orders]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters: [{ in: path, name: id, required: true, schema: { type: string } }]
+ *     responses:
+ *       200: { description: "{ prev: { _id, orderNumber } | null, next: { _id, orderNumber } | null }" }
+ *       404: { description: Not found, or outside your businesses }
+ */
+// loadScoped runs BEFORE hideVoided: a taken-back order must still find its place when the list is
+// filtered to Taken back, while hideVoided then narrows the walk the same way the list does.
+router.get(
+  '/:id/neighbours',
+  can('orders', 'read'),
+  loadScoped(Order),
+  hideVoided,
+  getOrderNeighbours
+);
+
+/**
+ * @swagger
  * /orders/{id}/courier-parcels:
  *   get:
  *     summary: Parcels already made on the courier's site for this order's customer
@@ -501,7 +534,7 @@ router
     // ordered (names only), item count, total and payment. Full details (items, courier, remittance)
     // come from the detail-by-id endpoint. Search still matches name/phone/
     // tracking — that is the query filter, independent of the projection.
-    advancedResults(Order, null, ORDER_SEARCH_FIELDS, ORDER_LIST_FIELDS),
+    advancedResults(Order, null, ORDER_SEARCH_FIELDS, ORDER_LIST_FIELDS, '-createdAt -_id'),
     logAccess('order-list'),
     getOrders
   )
@@ -1075,6 +1108,81 @@ router.post(
   loadScoped(Order),
   validate(orderVoidSchema),
   voidOrderById
+);
+
+/**
+ * @swagger
+ * /orders/{id}/size-options:
+ *   get:
+ *     summary: The other sizes of one line's article, to choose the size that really went out
+ *     description: Free to sell is a count. No price or cost is returned, so changing orders needs no Stock access.
+ *     tags: [Orders]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: path, name: id, required: true, schema: { type: string } }
+ *       - { in: query, name: line, required: true, schema: { type: string } }
+ *     responses:
+ *       200: { description: "[{ variantId, label, freeToSell }]" }
+ *       404: { description: Not found, outside your businesses, or the line is not on the order }
+ * /orders/{id}/sent-size-preview:
+ *   get:
+ *     summary: What "sent a different size" would do (posts nothing)
+ *     description: The refusal in words, or the sizes, how many are short afterwards and, for someone who may see costs, the cost change.
+ *     tags: [Orders]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: path, name: id, required: true, schema: { type: string } }
+ *       - { in: query, name: line, required: true, schema: { type: string } }
+ *       - { in: query, name: variantId, required: true, schema: { type: string } }
+ *       - { in: query, name: quantity, required: true, schema: { type: integer } }
+ *     responses:
+ *       200: { description: "{ refusal } or { from, to, quantity, fromFreeAfter, toFreeAfter, toShortAfter, slipSaysOld }" }
+ * /orders/{id}/sent-size:
+ *   post:
+ *     summary: The order went out in a different size — make it say the size sent
+ *     description: >
+ *       Dispatched, delivered or returned orders only. Stock follows the shipment (M back, L off); a delivered order also
+ *       posts one cost entry dated today; a returned one is relabelled only. The customer pays what was agreed.
+ *     tags: [Orders]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters: [{ in: path, name: id, required: true, schema: { type: string } }]
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [line, variantId, quantity]
+ *             properties:
+ *               line: { type: string }
+ *               variantId: { type: string }
+ *               quantity: { type: integer, minimum: 1 }
+ *               note: { type: string, maxLength: 200 }
+ *     responses:
+ *       200: { description: The order, now reading the size sent }
+ *       400: { description: Refused, with the reason in words }
+ *       404: { description: Not found, or outside your businesses }
+ */
+router.get(
+  '/:id/size-options',
+  can('orders', 'update'),
+  loadScoped(Order),
+  validateQuery(orderSizeOptionsQuerySchema),
+  getSizeOptions
+);
+router.get(
+  '/:id/sent-size-preview',
+  can('orders', 'update'),
+  loadScoped(Order),
+  validateQuery(orderSentSizePreviewQuerySchema),
+  getSentSizePreview
+);
+router.post(
+  '/:id/sent-size',
+  can('orders', 'update'),
+  loadScoped(Order),
+  validate(orderSentSizeSchema),
+  sentDifferentSize
 );
 
 /**

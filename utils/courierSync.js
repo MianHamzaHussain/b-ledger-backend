@@ -14,6 +14,7 @@ import {
 } from './couriers/statusWords.js';
 import { checkHeldCities } from './cityWatch.js';
 import { adoptTypedParcels } from './couriers/adopt.js';
+import { warnTcsExpiry } from './couriers/tcsConnection.js';
 
 /**
  * Keep dispatched parcels in step with the courier. PostEx has no webhook, so this ASKS: every 10
@@ -425,6 +426,8 @@ export const startCourierSync = ({ everyMs = EVERY_MS, confirm = null } = {}) =>
         await checkCourierPayouts().catch(err =>
           logger.error({ err }, 'courier payout check failed')
         );
+        // A TCS token that ends soon (or has ended): one reminder a week per business.
+        await warnTcsExpiry().catch(err => logger.error({ err }, 'tcs expiry check failed'));
       }
       const t = await runCourierSync({ confirm });
       Object.assign(status, {

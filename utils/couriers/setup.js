@@ -5,6 +5,7 @@ import { encryptSecret } from '../secretBox.js';
 import { courierWalletFor } from '../moneyAccounts.js';
 import logger from '../logger.js';
 import { adapterFor } from './index.js';
+import { assertTestAllowed, tcsFacts } from './tcsConnection.js';
 
 /**
  * Add a courier in ONE step: the Khata party, the encrypted key, a test of that key, the pickup address, the
@@ -20,6 +21,8 @@ import { adapterFor } from './index.js';
  */
 export const createCourier = async ({ business, body, user }) => {
   const { name, phone, note, provider, token, credentials, accountNumber, serviceCode } = body;
+  // The TCS test service is never connected to a business marked as real data — checked before anything is made.
+  if (provider === 'tcs') await assertTestAllowed(business, body.environment);
   const party = await Party.create({
     business,
     name,
@@ -43,7 +46,21 @@ export const createCourier = async ({ business, body, user }) => {
     if (provider !== 'tcs') set['integration.autoConfirmBy'] = user.id;
     if (accountNumber) set['integration.accountNumber'] = accountNumber;
     if (serviceCode) set['integration.serviceCode'] = serviceCode;
-    await Party.updateOne({ _id: party._id }, { $set: set });
+    const unset = {};
+    if (provider === 'tcs') {
+      const facts = tcsFacts({
+        credentials,
+        accountNumber,
+        environment: body.environment ?? 'live',
+        labelType: body.labelType
+      });
+      Object.assign(set, facts.set);
+      Object.assign(unset, facts.unset);
+    }
+    await Party.updateOne(
+      { _id: party._id },
+      { $set: set, ...(Object.keys(unset).length ? { $unset: unset } : {}) }
+    );
 
     // Asking for the pickup addresses is the test: it needs a working key (and, for TCS, the account number).
     const { api } = await adapterFor(party._id, { requireEnabled: false });

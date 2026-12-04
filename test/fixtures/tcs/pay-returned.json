@@ -1,0 +1,26 @@
+{
+  "detail": [
+    {
+      "booking date": "26/11/2026",
+      "cn by courier": "774888727767",
+      "cn status": "RS",
+      "order no": "ABGEEN",
+      "payment status": "N",
+      "amount paid": 0,
+      "whgst": null,
+      "whit": null,
+      "addwhit": null,
+      "parcel weight": 1.2,
+      "city": "LHE",
+      "delivery charges": 373,
+      "osa charges": 0,
+      "fuel surcharge": 86.25,
+      "sales tax": 59.8,
+      "delivery date": "29/11/2026",
+      "payment date": null
+    }
+  ],
+  "message": "SUCCESS",
+  "status": "true",
+  "traceid": "4fd3c926-689b-4702-8718-b2fdb0bb3478"
+}

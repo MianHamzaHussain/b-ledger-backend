@@ -34,7 +34,7 @@ afterEach(clear);
 const admin = { id: userId, role: { fullAccess: true } };
 
 async function setup() {
-  const biz = await makeBusiness();
+  const biz = await makeBusiness({ stitchesSizes: true });
   supplierId = String((await makeParty(biz._id, 'supplier'))._id);
   const product = await makeProduct(biz._id, [
     { label: 'Unstitched', costPrice: 2500, salePrice: 4500, stock: 20 },
@@ -172,6 +172,7 @@ test('correcting a closed stitch keeps its from-stock lines and does not take st
     user: admin,
     resource: await ProductionBatch.findById(batchId),
     body: {
+      reason: 'The tailor billed more',
       lines: [
         {
           variantId: ctx.id('M'),

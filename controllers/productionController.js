@@ -3,6 +3,7 @@ import ProductionBatch from '../models/ProductionBatch.js';
 import Material from '../models/Material.js';
 import Product from '../models/Product.js';
 import Party from '../models/Party.js';
+import '../models/User.js'; // registered so a correction's author can be populated by name
 import asyncHandler from '../middlewares/asyncHandler.js';
 import ErrorResponse from '../utils/errorResponse.js';
 import { ensureChart, accountByCode, CODES } from '../utils/chartOfAccounts.js';
@@ -11,12 +12,22 @@ import { toPaisa, fromPaisa } from '../utils/money.js';
 import { weightedAverageCost } from '../utils/inventory.js';
 import { JOURNAL_SOURCES, PARTNER_MONEY_PREFIX } from '../utils/constants.js';
 import { resolveMoney } from '../utils/moneyAccounts.js';
+import { assertStitchesSizes } from '../utils/businessCategories.js';
+import { userCan } from '../utils/permissions.js';
+import { latestLock } from '../utils/ledger.js';
+import { correctionMoney, batchDeps } from '../utils/batchMoney.js';
+import { planTakeBack, takeBackBatch } from '../utils/batchTakeBack.js';
+import { batchCorrectionSchema } from '../schemas/production.js';
+import JournalEntry from '../models/JournalEntry.js';
 import {
   roundQty,
   takeBatchMaterials,
   putBackMaterial,
   recordBatchUse
 } from '../utils/materials.js';
+
+/** A claim left behind by a crashed request stops blocking after this long. */
+const CLAIM_STALE_MS = 10 * 60 * 1000;
 
 /** A cost paid from a chosen money account names it as `money:<accountId>`. */
 const MONEY_PREFIX = 'money:';
@@ -27,7 +38,10 @@ const DETAIL_POPULATE = [
   // Which account paid each cost — shown by name on the batch.
   { path: 'lines.costLines.moneyAccount', select: 'name' },
   // Lean: just the name and unit, not the material's derived unit cost.
-  { path: 'lines.costLines.material', select: 'name unit', options: { lean: true } }
+  { path: 'lines.costLines.material', select: 'name unit', options: { lean: true } },
+  // Who corrected or took the batch back — shown by name.
+  { path: 'corrections.by', select: 'name' },
+  { path: 'takenBack.by', select: 'name' }
 ];
 
 /**
@@ -321,6 +335,7 @@ export const createBatch = asyncHandler(async (req, res, next) => {
   if (!prod) return next(new ErrorResponse('Product not found in this business', 404));
 
   const source = sourceFor(prod, req.body.sourceVariantId);
+  if (source) await assertStitchesSizes(business);
   const batchLines = buildBatchLines(prod, lines, source);
   await validateCostParties(business, batchLines);
   await resolveCostMoney(business, batchLines, req.user);
@@ -352,6 +367,10 @@ export const updateBatch = asyncHandler(async (req, res, next) => {
   if (!prod) return next(new ErrorResponse('Product not found in this business', 404));
 
   const source = sourceFor(prod, req.body.sourceVariantId);
+  // A draft that already stitches may still be saved; only starting to stitch is refused for a business that does not.
+  if (source && String(batch.sourceVariantId) !== String(source._id)) {
+    await assertStitchesSizes(batch.business);
+  }
   const batchLines = buildBatchLines(prod, req.body.lines, source);
   await validateCostParties(batch.business, batchLines);
   await resolveCostMoney(batch.business, batchLines, req.user);
@@ -366,27 +385,35 @@ export const updateBatch = asyncHandler(async (req, res, next) => {
 });
 
 /**
- * Correct a closed batch's costs — a cost entered wrong only surfaces once the
- * supplier's bill lands, often after the batch was closed. Admin only: it
- * rewrites what inventory cost, which every margin since has been built on.
+ * Correct a closed batch — its quantities, costs and sale prices. Anyone with Production batches → Delete may (the Admin and
+ * the Business Owner): it rewrites what inventory cost, which every margin since has been built on, so it asks a reason and
+ * keeps a history. History is never edited in place: the close entry is REVERSED and the corrected one posted, dated today.
  *
- * Only the cost lines may change. Variants and quantities are fixed because the
- * stock they added has already been sold from; sale prices were already applied
- * to the product and are edited there.
+ * Per size (see `correctionMoney`): the cost difference on pieces already sold or held for orders is trued up in Cost of Goods
+ * Sold, the rest moves the size's stock value and re-averages its cost; a quantity change moves the stock itself. The size's
+ * sale price is the ARTICLE's price for new orders — orders already taken keep theirs. Sizes can not be added or dropped (take
+ * the batch back and enter it again), and the material and from-stock lines stay as they closed.
  *
- * History is never edited in place — the close entry is REVERSED and the
- * corrected one posted, so the ledger shows the correction. Each variant's cost
- * difference is then split by what is left of the batch:
- *   • the share on units still in stock is re-averaged into the variant's cost;
- *   • the share on units already sold was expensed at the old cost, so it is
- *     trued up in COGS — otherwise inventory would carry value for goods gone.
+ * Everything that can be refused is checked first; then the batch is claimed (`correctingAt`), the entries posted and the stock
+ * moved with optimistic writes (never a load-and-`save()` of the product, which could write stale stock over an order that
+ * dispatched in between), and on any failure all of it is undone.
  */
 const correctClosedBatch = async (req, res, next) => {
   const batch = req.resource;
-  // Admin = the full-access role; roles are data, never matched by name.
-  if (!req.user.role?.fullAccess) {
-    return next(new ErrorResponse('Only an admin can correct a closed batch', 403));
+  if (!userCan(req.user, 'production', 'delete')) {
+    return next(
+      new ErrorResponse(
+        "You can't correct a closed batch — ask an Admin to give you 'Production batches → Delete'",
+        403
+      )
+    );
   }
+  if (batch.status === 'taken-back') {
+    return next(new ErrorResponse('This batch was taken back — it can not be corrected', 400));
+  }
+  const parsed = batchCorrectionSchema.safeParse(req.body);
+  if (!parsed.success) return next(new ErrorResponse(parsed.error.issues[0].message, 400));
+  const { reason } = parsed.data;
 
   const prod = await Product.findOne({ _id: batch.product, business: batch.business });
   if (!prod) return next(new ErrorResponse('Product not found in this business', 404));
@@ -397,16 +424,27 @@ const correctClosedBatch = async (req, res, next) => {
     ? { _id: batch.sourceVariantId, label: batch.sourceVariantLabel }
     : null;
   const corrected = buildBatchLines(prod, req.body.lines, stitchedFrom, false);
-  const sameShape =
+  const sameSizes =
     corrected.length === batch.lines.length &&
-    corrected.every(c => {
-      const old = batch.lines.find(l => String(l.variantId) === String(c.variantId));
-      return old && old.quantity === c.quantity;
-    });
-  if (!sameShape) {
+    corrected.every(c => batch.lines.some(l => String(l.variantId) === String(c.variantId)));
+  if (!sameSizes) {
     return next(
       new ErrorResponse(
-        'Only the costs of a closed batch can be corrected — its variants and quantities are fixed',
+        'A closed batch keeps its sizes — take it back and enter it again to change sizes',
+        400
+      )
+    );
+  }
+  if (
+    stitchedFrom &&
+    corrected.some(
+      c =>
+        batch.lines.find(l => String(l.variantId) === String(c.variantId)).quantity !== c.quantity
+    )
+  ) {
+    return next(
+      new ErrorResponse(
+        "A stitched batch's quantities can't be corrected yet — take it back and enter it again",
         400
       )
     );
@@ -441,63 +479,244 @@ const correctClosedBatch = async (req, res, next) => {
   await validateCostParties(batch.business, corrected);
   await resolveCostMoney(batch.business, corrected, req.user);
 
-  // Per variant: old vs corrected total, split by how much of the batch is left.
+  // What changes, per size — worked out before anything is written.
   const costOf = line => (line.costLines || []).reduce((s, c) => s + (c.amountPaisa || 0), 0);
-  let soldDeltaPaisa = 0;
+  const signature = line =>
+    (line.costLines || [])
+      .map(
+        c =>
+          `${c.label}|${c.amountPaisa}|${c.party ?? ''}|${c.onCredit ? 1 : 0}|${c.opening ? 1 : 0}|${c.method ?? ''}|${c.moneyAccount ?? ''}`
+      )
+      .sort()
+      .join(';');
+  const plans = [];
   for (const line of batch.lines) {
     const fixed = corrected.find(c => String(c.variantId) === String(line.variantId));
-    const deltaPaisa = costOf(fixed) - costOf(line);
-    line.costLines = fixed.costLines;
-    if (!deltaPaisa) continue;
-
     const variant = prod.variants.id(line.variantId);
-    const stock = Math.max(0, variant?.stock || 0);
-    const soldUnits = line.quantity - Math.min(stock, line.quantity);
-    const soldShare = Math.round((deltaPaisa * soldUnits) / line.quantity);
-    soldDeltaPaisa += soldShare;
-
-    if (variant && stock > 0) {
-      const valuePaisa = toPaisa(variant.costPrice) * stock + (deltaPaisa - soldShare);
-      variant.costPrice = fromPaisa(Math.max(0, Math.round(valuePaisa / stock)));
+    if (!variant) {
+      return next(new ErrorResponse(`${line.variantLabel} is no longer on the article`, 400));
     }
+    // A price the form did not send is not a change (`buildBatchLines` fills it from the article).
+    const sent = req.body.lines.find(
+      l => String(l.variantId) === String(line.variantId)
+    )?.salePrice;
+    const saleTo = sent != null ? Number(sent) : null;
+    const priceChanged = saleTo !== null && saleTo !== line.salePrice;
+    const plan = {
+      line,
+      fixed,
+      variant,
+      qtyFrom: line.quantity,
+      qtyTo: fixed.quantity,
+      costFrom: costOf(line),
+      costTo: costOf(fixed),
+      saleFrom: line.salePrice,
+      saleTo: priceChanged ? saleTo : line.salePrice,
+      priceChanged,
+      costLinesChanged: signature(line) !== signature(fixed)
+    };
+    plan.changed =
+      plan.qtyFrom !== plan.qtyTo ||
+      plan.costFrom !== plan.costTo ||
+      plan.costLinesChanged ||
+      plan.priceChanged;
+
+    const drop = plan.qtyFrom - plan.qtyTo;
+    if (drop > 0 && variant.stock < drop) {
+      const free = Math.max(0, variant.stock);
+      const onOrders = variant.reserved ?? 0;
+      return next(
+        new ErrorResponse(
+          `Only ${free} ${prod.name} ${line.variantLabel} are free to sell (${onOrders} on orders, the rest sold) — you can lower it by at most ${free}`,
+          400
+        )
+      );
+    }
+    Object.assign(
+      plan,
+      correctionMoney({
+        oldQty: plan.qtyFrom,
+        oldCostPaisa: plan.costFrom,
+        newQty: plan.qtyTo,
+        newCostPaisa: plan.costTo,
+        free: variant.stock
+      })
+    );
+    plans.push(plan);
   }
+  if (!plans.some(p => p.changed)) {
+    return next(new ErrorResponse('Nothing was changed', 400));
+  }
+
+  // The corrections are posted today, so a locked week that includes today would refuse the re-post half-way.
+  const lockedThrough = await latestLock(batch.business);
+  if (lockedThrough && new Date() <= lockedThrough) {
+    return next(new ErrorResponse('Today is in a locked week — unlock it first', 400));
+  }
+
+  const now = new Date();
+  const claimed = await ProductionBatch.findOneAndUpdate(
+    {
+      _id: batch._id,
+      status: 'closed',
+      $or: [
+        { correctingAt: { $exists: false } },
+        { correctingAt: null },
+        { correctingAt: { $lt: new Date(now - CLAIM_STALE_MS) } }
+      ]
+    },
+    { $set: { correctingAt: now } },
+    { timestamps: false }
+  ).select('_id');
+  if (!claimed) {
+    return next(new ErrorResponse('This batch is being changed right now — try again', 409));
+  }
+  const release = () =>
+    ProductionBatch.updateOne(
+      { _id: batch._id },
+      { $unset: { correctingAt: 1 } },
+      { timestamps: false }
+    );
 
   const article = articleOf(prod);
-  if (batch.closeEntry) {
-    await reverseEntry(batch.closeEntry, {
-      userId: req.user.id,
-      memo: `Correction (reversal) — ${article}`
+  const created = [];
+  const applied = [];
+  const priced = [];
+  try {
+    for (const plan of plans) {
+      plan.line.costLines = plan.fixed.costLines;
+      plan.line.quantity = plan.qtyTo;
+      plan.line.salePrice = plan.saleTo;
+    }
+
+    if (batch.closeEntry) {
+      const reversal = await reverseEntry(batch.closeEntry, {
+        userId: req.user.id,
+        memo: `Correction (reversal) — ${article}`
+      });
+      created.push(reversal._id);
+    }
+    const entry = await postBatchEntry(batch, prod, req.user.id, 'Production (corrected)');
+    if (entry) created.push(entry._id);
+
+    const soldDeltaPaisa = plans.reduce((sum, p) => sum + p.soldShare, 0);
+    if (soldDeltaPaisa) {
+      const inventory = (await accountByCode(batch.business, CODES.INVENTORY))._id;
+      const cogs = (await accountByCode(batch.business, CODES.COGS))._id;
+      const amt = Math.abs(soldDeltaPaisa);
+      // Cost went up ⇒ sold goods cost more (Dr COGS); down ⇒ they cost less.
+      const [dr, cr] = soldDeltaPaisa > 0 ? [cogs, inventory] : [inventory, cogs];
+      const trueUp = await postEntry({
+        business: batch.business,
+        memo: `Cost correction on units already sold — ${article}`,
+        source: { kind: JOURNAL_SOURCES.BATCH, ref: String(batch._id) },
+        lines: [
+          { account: dr, product: batch.product, batch: batch._id, debitPaisa: amt },
+          { account: cr, product: batch.product, batch: batch._id, creditPaisa: amt }
+        ],
+        userId: req.user.id
+      });
+      created.push(trueUp._id);
+    }
+
+    // Stock and cost, per size, with an optimistic write that only lands if the size is still as it was read.
+    for (const plan of plans) {
+      const qty = plan.qtyTo - plan.qtyFrom;
+      if (!qty && !plan.inventoryMove) continue;
+      const { before } = await batchDeps.changeVariant(prod._id, plan.line.variantId, current => {
+        if (qty < 0 && current.stock < -qty) {
+          throw new ErrorResponse(
+            `Only ${Math.max(0, current.stock)} ${prod.name} ${plan.line.variantLabel} are free to sell now — you can lower it by at most ${Math.max(0, current.stock)}`,
+            400
+          );
+        }
+        const newStock = current.stock + qty;
+        const valuePaisa =
+          toPaisa(current.costPrice) * Math.max(0, current.stock) + plan.inventoryMove;
+        return {
+          qty,
+          costPrice:
+            newStock > 0
+              ? fromPaisa(Math.max(0, Math.round(valuePaisa / newStock)))
+              : current.costPrice
+        };
+      });
+      applied.push({ plan, qty, before });
+    }
+
+    // The sale price is the article's, for new orders; orders already taken keep the price they were taken at.
+    for (const plan of plans) {
+      if (!plan.priceChanged) continue;
+      const was = plan.variant.salePrice;
+      await Product.updateOne(
+        { _id: prod._id, 'variants._id': plan.line.variantId },
+        { $set: { 'variants.$.salePrice': plan.saleTo } }
+      );
+      priced.push({ variantId: plan.line.variantId, was });
+    }
+
+    batch.closeEntry = entry?._id;
+    batch.corrections.push({
+      at: now,
+      by: req.user.id,
+      reason,
+      lines: plans
+        .filter(p => p.changed)
+        .map(p => ({
+          variantLabel: p.line.variantLabel,
+          qtyFrom: p.qtyFrom,
+          qtyTo: p.qtyTo,
+          costFromPaisa: p.costFrom,
+          costToPaisa: p.costTo,
+          saleFrom: p.saleFrom,
+          saleTo: p.saleTo
+        })),
+      entries: created
     });
+    batch.updatedBy = req.user.id;
+    await batch.save();
+  } catch (err) {
+    // Put things back as they were: the sizes first (the exact inverse write), the prices, then the entries we made —
+    // nothing else has seen them, and deleting the reversal makes the original close live again.
+    for (const p of priced) {
+      await Product.updateOne(
+        { _id: prod._id, 'variants._id': p.variantId },
+        { $set: { 'variants.$.salePrice': p.was } }
+      );
+    }
+    for (const { plan, qty, before } of applied) {
+      await batchDeps.changeVariant(prod._id, plan.line.variantId, () => ({
+        qty: -qty,
+        costPrice: before.costPrice
+      }));
+    }
+    if (created.length) await JournalEntry.deleteMany({ _id: { $in: created } });
+    await release();
+    return next(err);
   }
-  const entry = await postBatchEntry(batch, prod, req.user.id, 'Production (corrected)');
-
-  if (soldDeltaPaisa) {
-    const inventory = (await accountByCode(batch.business, CODES.INVENTORY))._id;
-    const cogs = (await accountByCode(batch.business, CODES.COGS))._id;
-    const amt = Math.abs(soldDeltaPaisa);
-    // Cost went up ⇒ sold goods cost more (Dr COGS); down ⇒ they cost less.
-    const [dr, cr] = soldDeltaPaisa > 0 ? [cogs, inventory] : [inventory, cogs];
-    await postEntry({
-      business: batch.business,
-      memo: `Cost correction on units already sold — ${article}`,
-      source: { kind: JOURNAL_SOURCES.BATCH, ref: String(batch._id) },
-      lines: [
-        { account: dr, product: batch.product, batch: batch._id, debitPaisa: amt },
-        { account: cr, product: batch.product, batch: batch._id, creditPaisa: amt }
-      ],
-      userId: req.user.id
-    });
-  }
-
-  prod.updatedBy = req.user.id;
-  await prod.save();
-
-  batch.closeEntry = entry?._id;
-  batch.updatedBy = req.user.id;
-  await batch.save();
+  await release();
 
   res.status(200).json({ success: true, data: await batch.populate(DETAIL_POPULATE) });
 };
+
+/**
+ * @desc   What taking this closed batch back would do — each size, the money given back, the material returned — or why it
+ *         can not be done. Posts nothing.
+ * @route  GET /api/v1/production/:id/take-back-preview  (production:delete — scoped)
+ */
+export const getTakeBackPreview = asyncHandler(async (req, res) => {
+  res.status(200).json({ success: true, data: await planTakeBack(req.resource) });
+});
+
+/**
+ * @desc   Take a closed batch back (entered by mistake): its entries are reversed, its pieces leave the shelf and its
+ *         material goes back to the store. The batch stays, with who and why (utils/batchTakeBack.js).
+ * @route  POST /api/v1/production/:id/take-back  (production:delete — scoped)
+ */
+export const takeBackClosedBatch = asyncHandler(async (req, res) => {
+  const batch = await takeBackBatch(req.resource, { reason: req.body.reason, userId: req.user.id });
+  res.status(200).json({ success: true, data: await batch.populate(DETAIL_POPULATE) });
+});
 
 /**
  * @desc   Close a batch: post Dr Inventory / Cr cash|bank|payable for the whole

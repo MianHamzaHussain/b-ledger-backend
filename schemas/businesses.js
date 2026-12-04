@@ -55,6 +55,8 @@ const businessFields = z.object({
   defaultAllowOversell: z.boolean().optional(),
   // Print each line's brand in the courier slip's contents (on unless turned off).
   brandOnSlip: z.boolean().optional(),
+  // Makes one size from another (Unstitched → M): true / false, or null to let the categories decide.
+  stitchesSizes: z.boolean().nullable().optional(),
   // Admin-only (the route strips it for anyone else): shields real data from the testing reset.
   isProtected: z.boolean().optional(),
   status: z.enum(['active', 'inactive']).optional()

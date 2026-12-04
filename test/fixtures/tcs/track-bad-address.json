@@ -1,0 +1,100 @@
+{
+  "shipmentinfo": [
+    {
+      "consignmentno": "774888727774",
+      "bookingdate": "Nov 27, 2026",
+      "shipper": "<scrubbed>",
+      "consignee": "<scrubbed>",
+      "origin": "FAISALABAD",
+      "origincountry": "PAK",
+      "destination": "KARACHI",
+      "destinationcountry": "PAK",
+      "referenceno": "ABGEEN"
+    }
+  ],
+  "deliveryinfo": [
+    {
+      "consignmentno": "774888727774",
+      "station": "KARACHI",
+      "datetime": "Thursday Dec 03, 2026 17:24",
+      "recievedby": null,
+      "status": "Undelivered Due To Incorrect Address",
+      "code": "BA",
+      "allowshow": "Y"
+    },
+    {
+      "consignmentno": "774888727774",
+      "station": "KARACHI",
+      "datetime": "Tuesday Dec 01, 2026 16:26",
+      "recievedby": null,
+      "status": "Receiver Not Available",
+      "code": "CN",
+      "allowshow": "Y"
+    }
+  ],
+  "checkpoints": [
+    {
+      "consignmentno": "774888727774",
+      "datetime": "Thursday Dec 03, 2026 17:24",
+      "recievedby": null,
+      "status": "Address information needed (For further info, please contact Customer Services via 021-111-123-456 or email customerservices@tcs.com.pk)"
+    },
+    {
+      "consignmentno": "774888727774",
+      "datetime": "Thursday Dec 03, 2026 10:45",
+      "recievedby": null,
+      "status": "Out For Delivery"
+    },
+    {
+      "consignmentno": "774888727774",
+      "datetime": "Tuesday Dec 01, 2026 16:26",
+      "recievedby": null,
+      "status": "Delivery Attempted; Consignee Not Home (For further info, please contact Customer Services via 021-111-123-456 or email customerservices@tcs.com.pk)"
+    },
+    {
+      "consignmentno": "774888727774",
+      "datetime": "Tuesday Dec 01, 2026 10:34",
+      "recievedby": null,
+      "status": "Out For Delivery"
+    },
+    {
+      "consignmentno": "774888727774",
+      "datetime": "Monday Nov 30, 2026 02:51",
+      "recievedby": "<scrubbed>",
+      "status": "Arrived at TCS Facility"
+    },
+    {
+      "consignmentno": "774888727774",
+      "datetime": "Sunday Nov 29, 2026 21:07",
+      "recievedby": "<scrubbed>",
+      "status": "Departed From TCS Facility"
+    },
+    {
+      "consignmentno": "774888727774",
+      "datetime": "Sunday Nov 29, 2026 20:42",
+      "recievedby": "<scrubbed>",
+      "status": "Arrived at TCS Facility"
+    },
+    {
+      "consignmentno": "774888727774",
+      "datetime": "Friday Nov 27, 2026 22:12",
+      "recievedby": "<scrubbed>",
+      "status": "Departed From TCS Facility"
+    },
+    {
+      "consignmentno": "774888727774",
+      "datetime": "Friday Nov 27, 2026 19:06",
+      "recievedby": "<scrubbed>",
+      "status": "Arrived at TCS Facility"
+    },
+    {
+      "consignmentno": "774888727774",
+      "datetime": "Friday Nov 27, 2026 18:30",
+      "recievedby": "<scrubbed>",
+      "status": "Shipment Picked Up"
+    }
+  ],
+  "shipmentsummary": "Dear Customer\nDelivery attempted on the address but remains undelivered due to Plot/House/Flat/Office/Shop # Missing.",
+  "message": "SUCCESS",
+  "traceid": "3184386a-e137-4b99-ba65-6118679d2253"
+}

@@ -178,6 +178,24 @@ export const orderVoidSchema = z.object({
     .max(200, 'Keep the reason under 200 characters')
 });
 
+/** The size that really went out: which line, the size, how many of its pieces, and an optional note. */
+export const orderSentSizeSchema = z.object({
+  line: id,
+  variantId: id,
+  quantity: z.coerce.number().int().min(1, 'Quantity must be at least 1'),
+  note: z.string().trim().max(200, 'Keep the note under 200 characters').optional()
+});
+
+/** Which line's other sizes to list. */
+export const orderSizeOptionsQuerySchema = z.object({ line: id });
+
+/** The preview reads the same three things the change would send, from the query string. */
+export const orderSentSizePreviewQuerySchema = z.object({
+  line: id,
+  variantId: id,
+  quantity: z.coerce.number().int().min(1, 'Quantity must be at least 1')
+});
+
 /** The customer kept some pieces of a delivered order and sent the others back. */
 export const orderPartialReturnSchema = z.object({
   lines: z

@@ -1,0 +1,25 @@
+{
+  "detail": [
+    {
+      "booking date": "21/10/2026",
+      "cn by courier": "774888727754",
+      "cn status": "OK",
+      "order no": "ABGEEN",
+      "payment status": "Y",
+      "amount paid": 11500,
+      "whgst": 230,
+      "whit": 230,
+      "addwhit": null,
+      "parcel weight": 1,
+      "city": "BRN",
+      "delivery charges": 328,
+      "osa charges": 0,
+      "fuel surcharge": 75.9,
+      "sales tax": 52.62,
+      "delivery date": "25/10/2026",
+      "payment date": "10/11/2026 03:48 PM"
+    }
+  ],
+  "message": "SUCCESS",
+  "status": "true"
+}

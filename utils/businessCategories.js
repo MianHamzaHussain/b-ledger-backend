@@ -1,4 +1,6 @@
 import mongoose from 'mongoose';
+import Business from '../models/Business.js';
+import '../models/Category.js'; // registered so a business's categories can be populated
 import ErrorResponse from './errorResponse.js';
 
 /**
@@ -63,3 +65,31 @@ export async function blockRemovedCategoriesInUse(business, nextCategoryIds) {
   }
   return null;
 }
+
+/**
+ * Whether a business makes one size from another. The business's own choice when it has made one, otherwise true when any of
+ * its categories (populated, with `variantOptions`) has an "Unstitched"-like size. Mirrored by the frontend's
+ * `lib/businessCategories.ts` — change both.
+ */
+export const stitchesSizesOf = biz => {
+  if (typeof biz?.stitchesSizes === 'boolean') return biz.stitchesSizes;
+  const list = [...(biz?.categories ?? []), ...(biz?.category ? [biz.category] : [])];
+  return list.some(
+    c => Array.isArray(c?.variantOptions) && c.variantOptions.some(o => /unstitch/i.test(String(o)))
+  );
+};
+
+export const NO_STITCHING =
+  "This business doesn't stitch one size from another. If an order went out in a different size, open the order → Sent a different size.";
+
+/** Refuse a stitching batch (one with a source size) for a business that does not stitch. */
+export const assertStitchesSizes = async businessId => {
+  const biz = await Business.findById(businessId)
+    .select('stitchesSizes categories category')
+    .populate([
+      { path: 'categories', select: 'variantOptions' },
+      { path: 'category', select: 'variantOptions' }
+    ])
+    .lean();
+  if (!stitchesSizesOf(biz)) throw new ErrorResponse(NO_STITCHING, 400);
+};

@@ -3,7 +3,9 @@ import asyncHandler from '../middlewares/asyncHandler.js';
 import ErrorResponse from '../utils/errorResponse.js';
 import logger from '../utils/logger.js';
 import { encryptSecret } from '../utils/secretBox.js';
-import { adapterFor } from '../utils/couriers/index.js';
+import { adapterFor, makeAdapter } from '../utils/couriers/index.js';
+import { assertTestAllowed, sharedConnections, tcsFacts } from '../utils/couriers/tcsConnection.js';
+import { inScope } from '../utils/scope.js';
 import { PARTY_TYPES } from '../utils/constants.js';
 
 /**
@@ -30,9 +32,20 @@ export const view = party => {
     lastError: link.lastError ?? null,
     autoConfirm: Boolean(link.autoConfirm),
     recordPayments: Boolean(link.recordPayments),
-    adoptTyped: link.adoptTyped !== false
+    adoptTyped: link.adoptTyped !== false,
+    // TCS: which service, when the token ends, whether it was refused, the label — never the token itself.
+    environment: link.environment ?? (link.provider === 'tcs' ? 'live' : null),
+    tokenExpiresAt: link.tokenExpiresAt ?? null,
+    needsReconnect: Boolean(link.needsReconnect),
+    labelType: link.labelType ?? null
   };
 };
+
+/** A connection as the screen reads it, with how many other businesses use the same TCS account. */
+const viewWithSharing = async party => ({
+  ...view(party),
+  sharedWith: (await sharedConnections(party)).length
+});
 
 const ensureCourier = party => {
   if (party.type !== PARTY_TYPES.COURIER) {
@@ -42,7 +55,7 @@ const ensureCourier = party => {
 
 export const getConnection = asyncHandler(async (req, res) => {
   ensureCourier(req.resource);
-  res.status(200).json({ success: true, data: view(req.resource) });
+  res.status(200).json({ success: true, data: await viewWithSharing(req.resource) });
 });
 
 export const saveConnection = asyncHandler(async (req, res) => {
@@ -61,14 +74,50 @@ export const saveConnection = asyncHandler(async (req, res) => {
     );
   }
   if (req.body.token && chosen === 'tcs') {
-    throw new ErrorResponse('TCS signs in with a client id, secret, username and password', 400);
+    throw new ErrorResponse('TCS signs in with its token, a username and a password', 400);
   }
   const token = credentials ? JSON.stringify(credentials) : req.body.token;
 
+  // TCS: the test service never goes on real data, and a new token is tried before anything is saved — a wrong one
+  // saves nothing and says why, and the old one keeps working.
+  const environment =
+    req.body.environment ??
+    (chosen === 'tcs' ? (party.integration?.environment ?? 'live') : undefined);
+  const tcsAccount = accountNumber ?? party.integration?.accountNumber;
+  let facts = { set: {}, unset: {} };
+  if (chosen === 'tcs') {
+    if (req.body.environment !== undefined || credentials) {
+      await assertTestAllowed(party.business, environment);
+    }
+    if (credentials) {
+      try {
+        await makeAdapter(
+          {
+            ...party.integration?.toObject(),
+            provider: 'tcs',
+            accountNumber: tcsAccount,
+            environment
+          },
+          token
+        ).addresses();
+      } catch (err) {
+        throw new ErrorResponse(err.message, 400);
+      }
+    }
+    facts = tcsFacts({
+      credentials,
+      accountNumber,
+      environment: req.body.environment,
+      labelType: req.body.labelType
+    });
+    // Saving the same account number again must not clear a refusal unless a new token came with it.
+    if (!credentials) delete facts.set['integration.needsReconnect'];
+  }
+
   // Field by field, never the whole `integration` object: the saved key is hidden from this read
   // (select:false), so rewriting the object would silently delete it.
-  const set = { updatedBy: req.user.id };
-  const unset = {};
+  const set = { updatedBy: req.user.id, ...facts.set };
+  const unset = { ...facts.unset };
   if (provider) set['integration.provider'] = provider;
   // A connection made from now on starts with automatic delivered / returned ON (two matching checks);
   // an existing one is not changed silently — an admin turns it on with one click.
@@ -137,7 +186,34 @@ export const saveConnection = asyncHandler(async (req, res) => {
     'courier connection saved'
   );
 
-  res.status(200).json({ success: true, data: view(await Party.findById(party._id)) });
+  // One TCS account can serve several businesses, each connected separately with the same token: a new token may be saved
+  // for the others too — only for businesses this person manages.
+  const alsoUpdated = [];
+  if (chosen === 'tcs' && credentials && req.body.alsoUpdate?.length) {
+    const others = await sharedConnections(party);
+    for (const other of others.filter(o => req.body.alsoUpdate.includes(String(o._id)))) {
+      if (!inScope(req, String(other.business))) continue;
+      await Party.updateOne(
+        { _id: other._id },
+        {
+          $set: {
+            'integration.tokenEnc': encryptSecret(token),
+            'integration.hasToken': true,
+            ...facts.set,
+            updatedBy: req.user.id
+          },
+          ...(Object.keys(facts.unset).length ? { $unset: facts.unset } : {})
+        }
+      );
+      alsoUpdated.push(String(other._id));
+    }
+  }
+
+  const saved = await Party.findById(party._id);
+  res.status(200).json({
+    success: true,
+    data: { ...(await viewWithSharing(saved)), alsoUpdated }
+  });
 });
 
 /** Ask the courier something harmless with the saved key: its pickup addresses. */

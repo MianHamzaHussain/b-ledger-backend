@@ -1,0 +1,26 @@
+{
+  "detail": [
+    {
+      "booking date": "26/11/2026",
+      "cn by courier": "774888727764",
+      "cn status": "OK",
+      "order no": "ABGEEN",
+      "payment status": "N",
+      "amount paid": 0,
+      "whgst": null,
+      "whit": null,
+      "addwhit": null,
+      "parcel weight": 1,
+      "city": "MWI",
+      "delivery charges": 186,
+      "osa charges": 0,
+      "fuel surcharge": 43.13,
+      "sales tax": 29.9,
+      "delivery date": null,
+      "payment date": null
+    }
+  ],
+  "message": "SUCCESS",
+  "status": "true",
+  "traceid": "a7d026a0-af7e-4ea1-9d01-9dcb65449c71"
+}
