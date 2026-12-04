@@ -38,7 +38,8 @@ export const courierConnectionSchema = z.object({
     .max(20)
     .optional(),
   accountNumber: z.string().trim().max(12).optional(),
-  serviceCode: z.string().trim().max(6).optional(),
+  /** TCS only: `O` Express or `D` Economy Express — the two the account books (Overland is refused by TCS). */
+  serviceCode: z.enum(['O', 'D'], { error: 'Choose Express or Economy Express' }).optional(),
   pickupAddressCode: z.string().trim().max(60).optional(),
   pickupAddressLabel: z.string().trim().max(200).optional(),
   isEnabled: z.boolean().optional(),

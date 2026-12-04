@@ -293,6 +293,33 @@ test('a booking carries both city codes, the unit of measure and our order numbe
   assert.ok(body.accesstoken, 'the booking is signed');
 });
 
+test('the weight declared fits the service: Express 0.5 kg, Economy 1.5 kg (TCS refuses Economy under 1 kg, and whole numbers)', async () => {
+  const calls = fakeTcs();
+  await tcs().createOrder(PARCEL);
+  await tcs({ service: 'D' }).createOrder(PARCEL);
+  const [express, economy] = calls
+    .filter(c => c.path === '/ecom/api/booking/create')
+    .map(c => c.body);
+  assert.equal(express.shipmentinfo.servicecode, 'O');
+  assert.equal(express.shipmentinfo.weightinkg, 0.5);
+  assert.equal(economy.shipmentinfo.servicecode, 'D');
+  assert.equal(economy.shipmentinfo.weightinkg, 1.5);
+  assert.equal(economy.shipmentinfo.skus[0].weight, 1.5);
+  assert.ok(
+    !Number.isInteger(economy.shipmentinfo.weightinkg),
+    'TCS reads a whole number as "not a valid decimal"'
+  );
+});
+
+test('only Express and Economy Express are offered and accepted (Overland is refused by TCS for this account)', () => {
+  const choices = PROVIDER_FORMS.tcs.fields
+    .find(f => f.name === 'serviceCode')
+    .choices.map(c => c.value);
+  assert.deepEqual(choices, ['O', 'D']);
+  assert.equal(courierConnectionSchema.safeParse({ serviceCode: 'OLE' }).success, false);
+  assert.equal(courierConnectionSchema.safeParse({ serviceCode: 'D' }).success, true);
+});
+
 test('a city TCS does not list is refused before booking, with near names', async () => {
   fakeTcs();
   await assert.rejects(
