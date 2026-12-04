@@ -33,6 +33,7 @@ export const view = party => {
     autoConfirm: Boolean(link.autoConfirm),
     recordPayments: Boolean(link.recordPayments),
     adoptTyped: link.adoptTyped !== false,
+    extraTaxChoice: link.extraTaxChoice ?? 'owed',
     // TCS: which service, when the token ends, whether it was refused, the label — never the token itself.
     environment: link.environment ?? (link.provider === 'tcs' ? 'live' : null),
     tokenExpiresAt: link.tokenExpiresAt ?? null,
@@ -64,7 +65,7 @@ export const saveConnection = asyncHandler(async (req, res) => {
   const { provider, pickupAddressCode, pickupAddressLabel, isEnabled, credentials } = req.body;
   const { accountNumber, serviceCode } = req.body;
   let { autoConfirm } = req.body;
-  const { recordPayments, adoptTyped } = req.body;
+  const { recordPayments, adoptTyped, extraTaxChoice } = req.body;
   const chosen = provider ?? party.integration?.provider;
   // PostEx has one key; TCS signs in with four values, kept together as one encrypted secret.
   if (credentials && chosen !== 'tcs') {
@@ -130,12 +131,6 @@ export const saveConnection = asyncHandler(async (req, res) => {
     if (autoConfirm) set['integration.autoConfirmBy'] = req.user.id;
     else unset['integration.autoConfirmBy'] = 1;
   }
-  if (recordPayments && chosen === 'tcs') {
-    throw new ErrorResponse(
-      'TCS payments are entered from its invoice, not recorded automatically',
-      400
-    );
-  }
   if (recordPayments !== undefined) {
     if (recordPayments && !token && !party.integration?.hasToken) {
       throw new ErrorResponse('Save the key before recording its payments', 400);
@@ -145,6 +140,10 @@ export const saveConnection = asyncHandler(async (req, res) => {
     else unset['integration.recordPaymentsBy'] = 1;
   }
   if (adoptTyped !== undefined) set['integration.adoptTyped'] = adoptTyped;
+  if (extraTaxChoice !== undefined) {
+    if (chosen !== 'tcs') throw new ErrorResponse('Only TCS has an extra tax to place', 400);
+    set['integration.extraTaxChoice'] = extraTaxChoice;
+  }
   if (token) {
     set['integration.tokenEnc'] = encryptSecret(token);
     set['integration.hasToken'] = true;

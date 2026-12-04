@@ -47,6 +47,10 @@ export const courierConnectionSchema = z.object({
   autoConfirm: z.boolean().optional(),
   /** Record the courier's payments into its wallet account (off until the first batch is checked). */
   recordPayments: z.boolean().optional(),
+  /** TCS only: what to do with TCS's extra non-filer tax when its payments are recorded. */
+  extraTaxChoice: z
+    .enum(['owed', 'advance', 'cost'], { error: 'Choose what to do with the extra tax' })
+    .optional(),
   /** Follow parcels whose tracking number was typed in by hand (on unless switched off). */
   adoptTyped: z.boolean().optional()
 });

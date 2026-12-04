@@ -183,6 +183,8 @@ export const JOURNAL_SOURCES = {
   COURIER_INVOICE: 'courier-invoice',
   // A PostEx receipt (CPR) added to the courier's wallet: what PostEx actually paid and charged, by parcel.
   COURIER_RECEIPT: 'courier-receipt',
+  // TCS's own payment figures recorded by themselves (utils/tcsPayouts.js) — kept apart from the paper statement.
+  COURIER_PAYMENT: 'courier-payment',
   // Money moved between two of the business's own places (cash to bank, a
   // partner handing over what they collected, …) — no income or cost.
   TRANSFER: 'transfer',

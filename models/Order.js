@@ -491,6 +491,21 @@ const OrderSchema = new mongoose.Schema(
             cod: { type: String },
             charge: { type: String }
           },
+          /** TCS's own payment figures recorded for this parcel (utils/tcsPayouts.js): which parts, the charge, and TCS's payment day. */
+          tcsPaid: {
+            cod: { type: Boolean },
+            charge: { type: Boolean },
+            chargePaisa: { type: Number },
+            at: { type: Date }
+          },
+          /** When TCS was last asked, a claim while a pass posts this parcel, and a payment that did not match the order. */
+          tcsCheckedAt: { type: Date },
+          tcsPayingAt: { type: Date },
+          tcsMismatch: {
+            at: { type: Date },
+            tcsPaisa: { type: Number },
+            orderPaisa: { type: Number }
+          },
           /** Held while a payment / charge batch is being posted, so two runs cannot post one parcel twice. */
           settleClaim: { type: String },
           settleClaimedAt: { type: Date },
