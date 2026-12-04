@@ -37,7 +37,9 @@ const FIELDS = [
   'courierBooking.walletPaisa',
   'courierBooking.settlementDate',
   'courierBooking.walletChargeEntry',
-  'courierBooking.cprNumber'
+  'courierBooking.cprNumber',
+  'courierBooking.tcsPaid',
+  'courierBooking.tcsStatement'
 ];
 
 const NO_CASH_CHARGE = [
@@ -232,7 +234,16 @@ export const courierWalletParcels = async (
       orderNumber: o.orderNumber,
       tracking: trackingOf(o),
       // The PostEx receipt that paid or charged this parcel, if one did.
-      receipt: o.courierBooking?.cprNumber ?? null,
+      receipt:
+        o.courierBooking?.cprNumber ??
+        o.courierBooking?.tcsStatement?.cod ??
+        o.courierBooking?.tcsStatement?.charge ??
+        null,
+      // Recorded from TCS's own figures and not yet finished by a statement.
+      fromTcs:
+        Boolean(o.courierBooking?.tcsPaid?.cod || o.courierBooking?.tcsPaid?.charge) &&
+        !o.courierBooking?.tcsStatement?.cod &&
+        !o.courierBooking?.tcsStatement?.charge,
       customerName: o.customerName,
       kind,
       reason: kind.startsWith('charge')
