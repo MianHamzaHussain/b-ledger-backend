@@ -31,6 +31,9 @@
     "*.js": [
       "oxlint",
       "prettier --write"
+    ],
+    "*.{json,md}": [
+      "prettier --write"
     ]
   },
   "overrides": {

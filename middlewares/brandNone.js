@@ -6,7 +6,8 @@ export const brandNone = (req, _res, next) => {
   if (req.query.brand === 'none') {
     // Express 5 re-reads `req.query` from the URL on every access, so deleting a key from it changes nothing; the
     // query is replaced as a whole, the way `validateQuery` does it.
-    const { brand: _none, ...rest } = req.query;
+    const rest = { ...req.query };
+    delete rest.brand;
     Object.defineProperty(req, 'query', {
       value: rest,
       writable: true,

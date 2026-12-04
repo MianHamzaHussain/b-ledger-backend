@@ -8,7 +8,7 @@ import { fromPaisa } from '../utils/money.js';
 import { PROVIDER_FORMS } from '../utils/couriers/index.js';
 import { createCourier } from '../utils/couriers/setup.js';
 import { ORDER_STATUS, PARTY_TYPES } from '../utils/constants.js';
-import { view } from './courierConnectionController.js';
+import { connectionView } from '../utils/couriers/connectionView.js';
 
 /**
  * The Couriers tab: one place to add a courier and see how each is connected. A courier is still a Khata party —
@@ -53,7 +53,7 @@ export const listCouriers = asyncHandler(async (req, res) => {
       phone: c.phone ?? null,
       note: c.note ?? null,
       isActive: c.isActive,
-      connection: view(c),
+      connection: connectionView(c),
       balance: fromPaisa(balances[String(c._id)] || 0),
       parcelsOut: outBy.get(String(c._id)) ?? 0,
       wallet: wallet ? { _id: wallet._id, name: wallet.name } : null
@@ -68,7 +68,7 @@ export const addCourier = asyncHandler(async (req, res) => {
   res.status(201).json({
     success: true,
     data: {
-      courier: { _id: out.party._id, name: out.party.name, connection: view(out.party) },
+      courier: { _id: out.party._id, name: out.party.name, connection: connectionView(out.party) },
       addresses: out.addresses,
       needsPickup: out.needsPickup,
       walletMade: out.walletMade

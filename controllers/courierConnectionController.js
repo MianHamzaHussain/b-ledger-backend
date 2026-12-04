@@ -6,6 +6,7 @@ import { encryptSecret } from '../utils/secretBox.js';
 import { adapterFor, makeAdapter } from '../utils/couriers/index.js';
 import { assertTestAllowed, sharedConnections, tcsFacts } from '../utils/couriers/tcsConnection.js';
 import { inScope } from '../utils/scope.js';
+import { connectionView } from '../utils/couriers/connectionView.js';
 import { PARTY_TYPES } from '../utils/constants.js';
 
 /**
@@ -18,33 +19,9 @@ import { PARTY_TYPES } from '../utils/constants.js';
  * @route  POST   /api/v1/parties/:id/connection/test
  * @route  DELETE /api/v1/parties/:id/connection
  */
-export const view = party => {
-  const link = party.integration ?? {};
-  return {
-    provider: link.provider ?? null,
-    isEnabled: Boolean(link.isEnabled),
-    hasToken: Boolean(link.hasToken),
-    accountNumber: link.accountNumber ?? null,
-    serviceCode: link.serviceCode ?? null,
-    pickupAddressCode: link.pickupAddressCode ?? null,
-    pickupAddressLabel: link.pickupAddressLabel ?? null,
-    lastCheckedAt: link.lastCheckedAt ?? null,
-    lastError: link.lastError ?? null,
-    autoConfirm: Boolean(link.autoConfirm),
-    recordPayments: Boolean(link.recordPayments),
-    adoptTyped: link.adoptTyped !== false,
-    extraTaxChoice: link.extraTaxChoice ?? 'owed',
-    // TCS: which service, when the token ends, whether it was refused, the label — never the token itself.
-    environment: link.environment ?? (link.provider === 'tcs' ? 'live' : null),
-    tokenExpiresAt: link.tokenExpiresAt ?? null,
-    needsReconnect: Boolean(link.needsReconnect),
-    labelType: link.labelType ?? null
-  };
-};
-
 /** A connection as the screen reads it, with how many other businesses use the same TCS account. */
 const viewWithSharing = async party => ({
-  ...view(party),
+  ...connectionView(party),
   sharedWith: (await sharedConnections(party)).length
 });
 
@@ -245,5 +222,5 @@ export const removeConnection = asyncHandler(async (req, res) => {
     { userId: req.user.id, party: String(req.resource._id) },
     'courier connection removed'
   );
-  res.status(200).json({ success: true, data: view({}) });
+  res.status(200).json({ success: true, data: connectionView({}) });
 });
