@@ -1408,6 +1408,17 @@ delivered · cancelled · unknown`. **PostEx is read code first, words second**,
     unwinding as PostEx. Reversing the entry in Books (`undoTcsStatement`) puts every part back, frees the claim and leaves the rows waiting. The wallet page
     reads TCS parcels with no new logic (a settled COD is `courierSettlement`, a charge is `walletChargeEntry`); `GET /finance/courier-wallet` adds `provider`.
     A statement with Arrears or Others Deductions is read and its own charges booked, but that has not been seen on a real file — check the first by hand.
+- **TCS payments by themselves, and the statement as the final word** (Round 25; `utils/tcsPayouts.js`, `models/CourierPayment.js`). TCS's Payment/status
+  gives per parcel what it billed, whether it paid, the gross COD, the three withholdings and the charge, so (unlike PostEx) its own figures can fill the wallet.
+  `integration.recordPayments` is allowed for TCS (off by default) with `integration.extraTaxChoice` (`owed` default | `advance` | `cost`). About hourly
+  `recordTcsPayouts` asks up to 40 delivered or returned parcels from the last 35 days that still have a COD or charge to come (re-asked every 3 hours,
+  claimed with `tcsPayingAt`) and posts **one entry per TCS payout day**, source `courier-payment` (reversible in Books; `undoTcsPayment` puts each parcel
+  back from the `CourierPayment` snapshot). A parcel is two parts like a statement row: **cod** (COD less the three withholdings) and **charge** (delivery + OSA
+  + sales tax, never the fuel field), through the same `codPartPosting` / `chargePartPosting` the statement uses. A paid COD that differs from the order's
+  posts nothing and rings a bell once (`tcsMismatch`). Order status is never changed. **The statement tops up** what the API recorded (`topup`, `chargeDiff`:
+  only the difference, usually under Rs 1) and marks the part final; a courier invoice into a bank still waits. A statement row with its own charge is now
+  two parts (`CN|cod`, `CN|charge`); a statement added before the split is not counted twice. A TCS number typed by hand is followed too (`judgeTcsParcel`:
+  order number as reference, else destination city and booking day).
 - **"PostEx has paid — add its receipt"** (`utils/courierPayoutAlert.js`, about hourly from the courier tick). PostEx's API
   says per parcel only paid / not paid and the day (`payment-status`); it **cannot download the receipt** (its `get-invoice`
   is the airway bill, and `cprNumber_1/2` are only for upfront / reserve payments). So this check **never moves money**: for

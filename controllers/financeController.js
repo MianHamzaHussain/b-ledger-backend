@@ -35,6 +35,7 @@ import {
   previewTcsStatement,
   undoTcsStatement
 } from '../utils/tcsStatements.js';
+import { undoTcsPayment } from '../utils/tcsPayouts.js';
 import { courierPerformance } from '../utils/courierPerformance.js';
 import {
   profitAndLoss,
@@ -806,6 +807,10 @@ export const reverseJournalEntry = asyncHandler(async (req, res, next) => {
   if (entry.source?.kind === JOURNAL_SOURCES.COURIER_RECEIPT) {
     await undoCourierReceipt(entry._id);
     await undoTcsStatement(entry._id);
+  }
+  // Undoing a payment recorded from TCS's own figures puts its parcels back; they are asked about again.
+  if (entry.source?.kind === JOURNAL_SOURCES.COURIER_PAYMENT) {
+    await undoTcsPayment(entry._id);
   }
   res.status(201).json({ success: true, data: reversal });
 });

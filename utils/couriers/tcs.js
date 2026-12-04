@@ -118,6 +118,29 @@ export const trackingTime = value => {
   return Number.isFinite(at) ? new Date(at).toISOString() : null;
 };
 
+/** "Nov 26, 2026" (TCS's booking date, Pakistan time) → a Pakistan day `2026-11-26`, or null. */
+export const bookingDay = value => {
+  const m = /([A-Za-z]{3})[a-z]*\.?\s+(\d{1,2}),\s*(\d{4})/.exec(String(value ?? ''));
+  if (!m) return null;
+  const month = [
+    'jan',
+    'feb',
+    'mar',
+    'apr',
+    'may',
+    'jun',
+    'jul',
+    'aug',
+    'sep',
+    'oct',
+    'nov',
+    'dec'
+  ].indexOf(m[1].toLowerCase());
+  return month < 0
+    ? null
+    : `${m[3]}-${String(month + 1).padStart(2, '0')}-${m[2].padStart(2, '0')}`;
+};
+
 /** "10/11/2026 03:48 PM" (dd/mm/yyyy, Pakistan time) → an ISO instant, or null. */
 const paymentTime = value => {
   const m = /(\d{2})\/(\d{2})\/(\d{4})(?:\s+(\d{1,2}):(\d{2})\s*(AM|PM))?/i.exec(
@@ -503,6 +526,9 @@ export const createTcs = ({
         settlementDate: paymentDate,
         paymentDate,
         amountPaidPaisa: paisa('amount paid'),
+        gstWhPaisa: paisa('whgst'),
+        itWhPaisa: paisa('whit'),
+        extraWhPaisa: paisa('addwhit'),
         withholdingPaisa: paisa('whgst') + paisa('whit') + paisa('addwhit'),
         chargePaisa: parts.delivery + parts.osa + parts.salesTax,
         parts,
@@ -559,6 +585,10 @@ export const normalizeTracking = (json, trackingNumber) => {
     found: true,
     orderRefNumber: info?.referenceno,
     cityName: info?.destination,
+    // What a typed-in number is matched on (never the shipper or the consignee, which are names): the city TCS is sending it
+    // to, and the day it was booked.
+    destination: info?.destination ?? null,
+    bookedOn: bookingDay(info?.bookingdate),
     // The courier's own words, except the two final outcomes, which are the words the status check understands.
     status: delivered ? 'Delivered' : returned ? 'Returned' : (newest?.message ?? ''),
     fee: 0,

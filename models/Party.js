@@ -93,7 +93,9 @@ const PartySchema = new mongoose.Schema(
       recordPayments: { type: Boolean },
       /** Take over a tracking number typed on a dispatched order when the courier knows that parcel. On unless set false. */
       adoptTyped: { type: Boolean },
-      recordPaymentsBy: { type: mongoose.Schema.ObjectId, ref: 'User' }
+      recordPaymentsBy: { type: mongoose.Schema.ObjectId, ref: 'User' },
+      /** TCS: where TCS's extra non-filer tax goes when its payments are recorded — owed (TCS owes it back), advance, cost. */
+      extraTaxChoice: { type: String, enum: ['owed', 'advance', 'cost'] }
     },
     createdBy: { type: mongoose.Schema.ObjectId, ref: 'User' },
     updatedBy: { type: mongoose.Schema.ObjectId, ref: 'User' }

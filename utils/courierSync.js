@@ -1,4 +1,5 @@
 import { checkCourierPayouts } from './courierPayoutAlert.js';
+import { recordTcsPayouts } from './tcsPayouts.js';
 import Order from '../models/Order.js';
 import { notify } from './notify.js';
 import ErrorResponse from './errorResponse.js';
@@ -426,6 +427,8 @@ export const startCourierSync = ({ everyMs = EVERY_MS, confirm = null } = {}) =>
         await checkCourierPayouts().catch(err =>
           logger.error({ err }, 'courier payout check failed')
         );
+        // TCS's own payment figures into its wallet, for a courier that has this switched on.
+        await recordTcsPayouts().catch(err => logger.error({ err }, 'tcs payments not recorded'));
         // A TCS token that ends soon (or has ended): one reminder a week per business.
         await warnTcsExpiry().catch(err => logger.error({ err }, 'tcs expiry check failed'));
       }
