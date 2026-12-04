@@ -48,8 +48,7 @@ export const PROVIDER_FORMS = {
         label: 'Service type',
         choices: [
           { value: 'O', label: 'Express' },
-          { value: 'D', label: 'Economy Express' },
-          { value: 'OLE', label: 'Overland' }
+          { value: 'D', label: 'Economy Express' }
         ],
         default: 'O'
       },

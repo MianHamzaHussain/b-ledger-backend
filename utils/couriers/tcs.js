@@ -22,9 +22,15 @@ export const TCS_HOSTS = {
   test: 'https://devconnect.tcscourier.com'
 };
 const TIMEOUT_MS = 20_000;
-const MIN_WEIGHT_KG = 0.5;
+/**
+ * The weight declared on a booking (TCS re-weighs the parcel and bills from its own scale). Checked on the live service
+ * 2026-12-05: Express takes 0.5 kg; Economy Express refuses anything under 1 kg ("Weight must be 1 KG or greater") and a
+ * whole number ("Insert valid Decimal number"), and took 1.5 kg.
+ */
+const WEIGHT_KG = { O: 0.5, D: 1.5 };
+export const weightFor = service => WEIGHT_KG[service] ?? WEIGHT_KG.O;
 const MAX_COD = 250_000;
-/** `O` Express (the default), `D` Economy Express, `OLE` Overland. */
+/** `O` Express (the default) or `D` Economy Express. Overland (`OLE`) is refused by TCS for the shop's account ("Invalid service"). */
 const DEFAULT_SERVICE = 'O';
 const REFRESH_EARLY_MS = 60_000;
 const PKT = 5 * 60 * 60 * 1000;
@@ -354,7 +360,7 @@ export const createTcs = ({
           servicecode: service || DEFAULT_SERVICE,
           currency: 'PKR',
           codamount: cod,
-          weightinkg: MIN_WEIGHT_KG,
+          weightinkg: weightFor(service || DEFAULT_SERVICE),
           pieces,
           fragile: false,
           remarks: text(parcel.transactionNotes, 500),
@@ -363,7 +369,7 @@ export const createTcs = ({
               description: contents || 'Order',
               quantity: pieces,
               uom: 'KG',
-              weight: MIN_WEIGHT_KG,
+              weight: weightFor(service || DEFAULT_SERVICE),
               unitprice: Math.max(1, Math.round(cod / pieces))
             }
           ]
