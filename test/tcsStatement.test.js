@@ -492,3 +492,23 @@ test('a charge pre-filled from TCS’s API (Rs 277.27) and then billed on the st
   assert.ok(line, 'the gap has its own line');
   assert.equal(line.debitPaisa, 20);
 });
+
+test('S4 a delivered row is two parts: its COD less withholdings, and its own charge — one wallet total, two markers', async () => {
+  const ctx = await setup();
+  await place(ctx, CN.sindhu, 600000);
+  const plan = await view(ctx);
+  const mine = plan.rows.filter(r => r.tracking === CN.sindhu);
+  assert.deepEqual(mine.map(r => r.part).sort(), ['charge', 'cod']);
+  const walletOf = part => mine.find(r => r.part === part).walletChangePaisa;
+  assert.equal(walletOf('cod'), 529316 + 34684);
+  assert.equal(walletOf('charge'), -34684);
+
+  await add(ctx);
+  const order = await Order.findOne({ trackingId: CN.sindhu });
+  assert.equal(order.courierBooking.tcsStatement.cod, 'FSDGEW2209481');
+  assert.equal(order.courierBooking.tcsStatement.charge, 'FSDGEW2209481');
+  assert.equal(order.courierBooking.walletPaisa, 529316 + 34684);
+  // adding again finds both parts already done
+  const again = await view(ctx);
+  assert.equal(again.rows.filter(r => r.tracking === CN.sindhu && r.before).length, 2);
+});

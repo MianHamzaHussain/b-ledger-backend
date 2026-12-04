@@ -120,11 +120,14 @@ const trackingsOf = order =>
     .map(v => String(v ?? '').trim())
     .filter(Boolean);
 
-/** Which part of a statement row it is, or null when the row carries nothing to settle. */
-const partOf = row => {
-  if (row.status === 'delivered' && row.hasCod && row.codPaisa > 0) return 'cod';
-  if (row.netPaisa !== 0 || row.shippingPaisa > 0) return 'charge';
-  return null;
+/** A delivered row that carried COD: its money and its own charge are two parts, each settled once. */
+const isCodRow = row => row.status === 'delivered' && row.hasCod && row.codPaisa > 0;
+
+/** The parts a statement row holds: none, one (a charge with no COD) or two (a delivered COD row: its money, then its charge). */
+const partsOf = row => {
+  if (isCodRow(row)) return chargeOf(row) !== 0 ? ['cod', 'charge'] : ['cod'];
+  if (row.netPaisa !== 0 || row.shippingPaisa > 0) return ['charge'];
+  return [];
 };
 
 /** What TCS took for the parcel's own charge, from its own columns: COD − the three withholdings − its net. */
@@ -215,9 +218,10 @@ export const planTcsStatement = async ({
   const reportingDate = parseBusinessDate(statement.reportingDate);
   const invoice = statement.invoiceNumber;
 
-  const rows = statement.rows.map(row => {
-    const part = partOf(row);
+  const planPart = (row, part) => {
     const chargePaisa = chargeOf(row);
+    const codRow = isCodRow(row);
+    const codWallet = row.codPaisa - row.gstWhPaisa - row.itWhPaisa - row.extraWhPaisa;
     const base = {
       tracking: row.tracking,
       status: row.status,
@@ -228,7 +232,8 @@ export const planTcsStatement = async ({
       whPaisa: row.gstWhPaisa + row.itWhPaisa,
       extraWhPaisa: row.extraWhPaisa,
       chargePaisa,
-      netPaisa: row.netPaisa,
+      // A row's net is counted once, on its first part.
+      netPaisa: part === 'charge' && codRow ? 0 : row.netPaisa,
       lines: [],
       walletChangePaisa: 0
     };
@@ -239,6 +244,11 @@ export const planTcsStatement = async ({
     const done = earlier.get(key);
     if (done?.outcome === 'applied') {
       return { ...base, outcome: 'applied', before: true, case: done.case, order: done.order };
+    }
+    // A statement added before the charge was a part of its own took the charge inside the COD part.
+    const legacy = earlier.get(`${row.tracking}|cod`);
+    if (part === 'charge' && codRow && !done && legacy?.outcome === 'applied') {
+      return { ...base, outcome: 'applied', before: true, case: 'cod', order: legacy.order };
     }
 
     const matches = (ordersByTracking.get(row.tracking) ?? []).filter(
@@ -319,7 +329,7 @@ export const planTcsStatement = async ({
       // A charge typed in at delivery and billed by TCS on its own row: that row settles it first (it puts the charge back on R),
       // and this COD row follows on the next add.
       const hasChargeRow = statement.rows.some(
-        r => r !== row && r.tracking === row.tracking && partOf(r) === 'charge'
+        r => r !== row && r.tracking === row.tracking && partsOf(r).includes('charge')
       );
       if (bookedCharge > 0 && chargePaisa === 0 && !tcsOwnCharge && hasChargeRow) {
         return wait(
@@ -327,11 +337,13 @@ export const planTcsStatement = async ({
           "Its courier charge is settled by TCS's other row for this parcel first. Add this statement again and this will follow."
         );
       }
-      const chargeMovedBack = tcsOwnCharge && bookedCharge > 0;
+      // The charge the sale booked moves onto R when this parcel's charge is settled (before, or by its own part): R then
+      // holds it, and the charge part pays it off against the wallet.
+      const chargeMovedBack = bookedCharge > 0 && (tcsOwnCharge || chargePaisa !== 0);
       const booked = netOwed(order, codTax, entryMap) + (chargeMovedBack ? bookedCharge : 0);
       const expected = computeRemittance(row.codPaisa, 0, codTax);
 
-      toWallet(row.netPaisa);
+      toWallet(codWallet);
       to(R, -booked, label, courier._id);
       // The tax TCS kept against what the sale booked — normally nothing at 4 %.
       const gstGap = row.gstWhPaisa - expected.salesTaxPaisa;
@@ -351,16 +363,10 @@ export const planTcsStatement = async ({
       if (taxChoice === 'owed') to(R, row.extraWhPaisa, extraLabel, courier._id);
       else if (taxChoice === 'advance') to(WHT_ASSET, row.extraWhPaisa, extraLabel);
       else to(WHT_COST, row.extraWhPaisa, extraLabel);
-      // The row's own charge against what the sale booked.
-      const stillBooked = chargeMovedBack ? 0 : bookedCharge;
-      if (chargePaisa || stillBooked) {
-        to(
-          DC,
-          chargePaisa - stillBooked,
-          stillBooked ? `Courier charge difference · ${row.tracking}` : label
-        );
+      // A charge the sale booked that TCS did not bill at all (its own part is not there): taken back off the books.
+      if (bookedCharge > 0 && !chargeMovedBack) {
+        to(DC, -bookedCharge, `Courier charge difference · ${row.tracking}`);
       }
-      const setCharge = order.deliveryChargePaisa == null && chargePaisa > 0;
       return finish('cod', {
         appPaisa: booked,
         update: (entryId, now) => ({
@@ -368,10 +374,9 @@ export const planTcsStatement = async ({
             paymentStatus: PAYMENT_STATUS.PAID,
             courierSettlement: entryId,
             'courierBooking.tcsStatement.cod': invoice,
-            'courierBooking.walletPaisa': row.netPaisa,
+            'courierBooking.walletPaisa': codWallet,
             'courierBooking.settlementDate': reportingDate,
-            'courierBooking.codSettledAt': now,
-            ...(setCharge ? { deliveryChargePaisa: chargePaisa, deliveryChargeEntry: entryId } : {})
+            'courierBooking.codSettledAt': now
           }
         })
       });
@@ -389,7 +394,7 @@ export const planTcsStatement = async ({
     const field = returned
       ? { paisa: 'returnChargePaisa', entry: 'returnChargeEntry' }
       : { paisa: 'deliveryChargePaisa', entry: 'deliveryChargeEntry' };
-    const charge = Math.max(0, -row.netPaisa);
+    const charge = codRow ? chargePaisa : Math.max(0, -row.netPaisa);
     const had = order[field.paisa];
     const sets = (entryId, now, more = {}) => ({
       $set: {
@@ -420,6 +425,10 @@ export const planTcsStatement = async ({
       appPaisa: -had,
       update: (entryId, now) => sets(entryId, now, { [field.paisa]: charge })
     });
+  };
+  const rows = statement.rows.flatMap(row => {
+    const parts = partsOf(row);
+    return parts.length ? parts.map(part => planPart(row, part)) : [planPart(row, null)];
   });
 
   // The statement's own charges (notification, TCS's rounding) belong to no parcel — and to one business only.
