@@ -844,11 +844,9 @@ posting, dated **today**, and the record keeps who did it and why (`corrections[
   A stitched batch (`sourceVariantId`) may change costs only. Material and from-stock lines stay as they closed.
 - **The money**, per size (`correctionMoney`). `Q0, C0` the old quantity and total cost, `Q1, C1` the new, `free` the size's `stock`:
   `gone = Q0 − min(free, Q0)` (pieces sold or held for orders — their cost was copied onto the order), `soldShare = round(gone × (C1/Q1 − C0/Q0))`
-  to Cost of Goods Sold, `inventoryMove = (C1 − C0) − soldShare` to the size's value. They add up to `C1 − C0` to the paisa. Lowering a quantity by `d` needs
-  `stock ≥ d` ("you can lower it by at most N"); pieces on orders are `reserved`, never free.
+  to Cost of Goods Sold, `inventoryMove = (C1 − C0) − soldShare` to the size's value. They add up to `C1 − C0` to the paisa. Lowering a quantity by `d` needs `stock ≥ d` unless `canOversell` ("you can lower it by at most N", or "is already N short"); pieces on orders are `reserved`, never free.
 - **The sale price** set here is the **article's** price for new orders. Orders already taken keep theirs.
-- **Refused before anything is written:** not allowed, taken back, no reason, sizes added or dropped, a stitched quantity change, material changed, a size
-  lowered below what is free, **nothing changed**, today in a locked week (checked first, so no reversal is posted and then fails to re-post).
+- **Refused before anything is written:** not allowed, taken back, no reason, sizes added or dropped, a stitched quantity change, material changed, a size lowered below what is free (**unless it may be sold when out of stock, §10.8: then it goes below zero like an order, noted as `shortAfter`**), **nothing changed**, today in a locked week (checked first, so no reversal is posted and then fails to re-post).
 - **Order of writes** (no transactions): claim `correctingAt` (409 if another correction or take-back is running; stale after 10 minutes) → reverse the close
   entry → post the corrected close → post one true-up for the summed `soldShare` → per size `changeVariant` (`utils/stock.js`, the optimistic stock + average
   cost write that goods-received also uses; **never** a load-and-`save()` of the product, which could write stale stock over an order that dispatched in
@@ -1220,7 +1218,7 @@ delivered · cancelled · unknown`. **PostEx is read code first, words second**,
     tab is its front door, behind its own `integrations` permission (read / create / update; it was `couriers` before Round 11 — stored roles are renamed once by `npm run migrate:integrations`, then that script is deleted) so an owner can be given
     it without `parties`. `POST /couriers` adds one in a single step: party, encrypted key, a test (the pickup-address
     call), the pickup address when there is exactly one, booking on, automatic delivered / returned on (not for TCS),
-    and — PostEx only — the wallet account. **It never turns on `recordPayments`**: that posts calculated money, so a
+    and the wallet account (every courier, one per connection, named apart when a business has two). **It never turns on `recordPayments`**: that posts calculated money, so a
     person ticks it after checking the first batch against PostEx's statement. A failure removes the party and wallet
     it made. The form is built from `PROVIDER_FORMS` (`GET /couriers/providers`), so a new courier is one entry plus its
     adapter. The `/parties/:id/connection*` routes now need `integrations`, not "admin" (admins still pass).
@@ -1319,8 +1317,7 @@ delivered · cancelled · unknown`. **PostEx is read code first, words second**,
   from `server.js`), not imported, to keep the courier code free of the order controller. If a confirm
   fails the parcel simply stays ready for a person.
 
-- **The courier's wallet** (R9-6, `utils/courierWallet.js`). Money the courier holds for the shop — a wallet-kind
-  money account flagged `Account.heldByCourier` (+ `courier`), made the first time it is needed, one per courier.
+- **The courier's wallet** (R9-6, `utils/courierWallet.js`). Money the courier holds for the shop — a wallet-kind money account flagged `Account.heldByCourier` (+ `courier`), made when the courier is connected (`ensureCourierWallets` fills in older ones hourly), one per courier.
   **Retired 2026-11: no job fills it any more.** The courier's call said only paid / not paid, so the amount was
   **calculated** and drifted from PostEx's real figures; a PostEx receipt (CPR) now fills the wallet, parcel by parcel
   (below, "Adding a receipt to the wallet"). `recordCourierWallets` and `integration.recordPayments` remain only to describe
@@ -1432,7 +1429,7 @@ delivered · cancelled · unknown`. **PostEx is read code first, words second**,
 - **Selling without stock.** `Product.allowOversell` (a new article starts from
   `Business.defaultAllowOversell`) lets **customer orders** take stock below zero.
   `utils/stock.js reserveStock(items, { allowOversell: true })` — every order call
-  passes it; **consignments never do** (you can not hand a reseller pieces you do not
+  passes it (and a closed batch's correction follows the same `canOversell` rule, §10.2i); **consignments never do** (you can not hand a reseller pieces you do not
   have). The decrement is unconditional only for those articles, and each line gets
   `item.oversold` (pieces not on the shelf). `variants.stock` has **no `min`** on
   purpose — `$inc` skips validators, and a floor would make a later `product.save()`
@@ -1476,6 +1473,12 @@ delivered · cancelled · unknown`. **PostEx is read code first, words second**,
   memo) is a Delivery/Return-charges expense paid from `costAccount` (`postCourierCost`'s
   `options.account`). The courier report skips these (`courier: {$ne: null}`) and returns them
   apart as `selfDelivery` per person. `GET /orders/deliverers` suggests names.
+- **The trip cost may wait** (`utils/selfDelivery.js`). Left blank at Delivered it is open; **Mark paid** takes `into` (any money
+  account or partner, Cash by default; refused for a courier order) and, while the cost is open, `deliveryCharge` + `costAccount`
+  (posted before the payment and removed if the payment fails). `POST /orders/:id/trip-cost { deliveryCharge, costAccount, reason }`
+  (`orders:update`) corrects it on a delivered self delivery: the new entry is posted, the old one reversed; refused while today is
+  locked. A cost at or above what the customer owes, or over Rs 20,000, needs `confirmLargeTripCost` (order #0642). Books point to
+  the order for it.
 - **Customers: phone is one spelling.** `Customer.phone` is always saved as `03XXXXXXXXX`
   (`utils/phone.js`; a landline or foreign number is kept as digits, never refused), so
   `0300-1234567` and `+92 300 1234567` are one customer. Orders, hand-added and imported
