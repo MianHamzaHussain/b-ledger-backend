@@ -1,4 +1,5 @@
 import { checkCourierPayouts } from './courierPayoutAlert.js';
+import { ensureCourierWallets } from './moneyAccounts.js';
 import { recordTcsPayouts } from './tcsPayouts.js';
 import Order from '../models/Order.js';
 import { notify } from './notify.js';
@@ -424,6 +425,10 @@ export const startCourierSync = ({ everyMs = EVERY_MS, confirm = null } = {}) =>
       }
       if (Date.now() - lastPayoutCheck >= PAYOUT_CHECK_MS) {
         lastPayoutCheck = Date.now();
+        // A courier connected before every courier got a wallet at connection gets it here (and one whose wallet failed).
+        await ensureCourierWallets()
+          .then(made => made && logger.info({ made }, 'courier wallets made'))
+          .catch(err => logger.error({ err }, 'courier wallets not made'));
         await checkCourierPayouts().catch(err =>
           logger.error({ err }, 'courier payout check failed')
         );

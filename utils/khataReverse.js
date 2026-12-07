@@ -47,7 +47,15 @@ export const BOOKS_REVERSIBLE = new Set([
 export const canReverseInBooks = kind => BOOKS_REVERSIBLE.has(kind ?? JOURNAL_SOURCES.MANUAL);
 
 /** Where to undo an entry that can't be reversed from Khata. */
-export const reverseMessage = kind => {
+export const reverseMessage = (kind, entry) => {
+  // A self delivery's trip cost (paid from our own money, so no line carries a courier) has its own correction.
+  if (
+    kind === JOURNAL_SOURCES.ORDER &&
+    entry?.memo?.startsWith('Delivery charge — order') &&
+    !entry.lines.some(l => l.party)
+  ) {
+    return 'Correct the trip cost on the order';
+  }
   switch (kind) {
     case JOURNAL_SOURCES.ORDER:
     case JOURNAL_SOURCES.ORDER_ADVANCE:

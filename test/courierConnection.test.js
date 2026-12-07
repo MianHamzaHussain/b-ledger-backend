@@ -12,11 +12,13 @@ import {
   userId
 } from './helpers/db.js';
 import Party from '../models/Party.js';
+import Account from '../models/Account.js';
+import { ensureCourierWallets } from '../utils/moneyAccounts.js';
 import {
   getConnection,
   saveConnection,
-  testConnection,
-  removeConnection
+  removeConnection,
+  testConnection
 } from '../controllers/courierConnectionController.js';
 import { courierConnectionSchema } from '../schemas/parties.js';
 import { encryptSecret, decryptSecret } from '../utils/secretBox.js';
@@ -186,4 +188,50 @@ test('changing the pickup address or the on/off switch keeps the saved key', asy
   assert.equal(decryptSecret(saved.integration.tokenEnc), KEY, 'the key survived every later save');
   assert.equal(saved.integration.pickupAddressCode, '002');
   assert.equal(saved.integration.isEnabled, false);
+});
+
+test('connecting from the Khata makes the courier its own wallet; saving again makes no second one', async () => {
+  const party = await courier();
+  await save(party, { provider: 'postex', token: KEY });
+  const wallets = () => Account.find({ business: party.business, courier: party._id });
+  assert.equal((await wallets()).length, 1, 'the wallet is there before any payout');
+  assert.equal((await wallets())[0].heldByCourier, true);
+  await save(await Party.findById(party._id), { isEnabled: false });
+  assert.equal((await wallets()).length, 1);
+});
+
+test('a courier with no key yet gets no wallet', async () => {
+  const party = await courier();
+  await save(party, { provider: 'postex' });
+  assert.equal(await Account.countDocuments({ courier: party._id }), 0);
+});
+
+test('two accounts of one courier in a business get two wallets, told apart by name', async () => {
+  const biz = await makeBusiness({ name: 'Two Accounts Shop' });
+  const one = await makeParty(biz._id, 'courier', { name: 'TCS' });
+  const two = await makeParty(biz._id, 'courier', { name: 'TCS' });
+  await Party.updateMany(
+    { _id: { $in: [one._id, two._id] } },
+    { $set: { 'integration.provider': 'tcs', 'integration.hasToken': true } }
+  );
+  await Party.updateOne({ _id: two._id }, { $set: { 'integration.accountNumber': '4040' } });
+
+  assert.equal(await ensureCourierWallets(), 2, 'connected before this rule: filled in');
+  const a = await Account.findOne({ courier: one._id });
+  const b = await Account.findOne({ courier: two._id });
+  assert.notEqual(String(a._id), String(b._id), 'never one wallet for two accounts');
+  assert.equal(a.name, 'TCS wallet');
+  assert.equal(b.name, 'TCS wallet (4040)');
+  assert.equal(await ensureCourierWallets(), 0, 'safe to run again');
+});
+
+test('W7 removing a connection keeps its wallet and what is in it', async () => {
+  const party = await courier();
+  await save(party, { provider: 'postex', token: KEY });
+  const wallet = await Account.findOne({ courier: party._id });
+  await runHandler(removeConnection, { user: admin, resource: await Party.findById(party._id) });
+  const after = await Account.findById(wallet._id);
+  assert.ok(after, 'the wallet stays');
+  assert.equal(String(after.courier), String(party._id));
+  assert.equal(after.heldByCourier, true);
 });

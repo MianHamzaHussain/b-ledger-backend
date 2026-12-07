@@ -50,6 +50,11 @@ export const batchEntriesToReverse = async batch => {
   return found.filter(e => !done.has(String(e._id)));
 };
 
+const goneRefusal = (line, stock) =>
+  stock < 0
+    ? `${line.variantLabel}: all ${line.quantity} are sold or on orders, and it is ${-stock} short — correct the quantity instead`
+    : `${line.quantity - stock} of these ${line.variantLabel} pieces are sold or on orders — correct the quantity instead`;
+
 /** The first reason this batch can not be taken back, in plain words, or null. Reads only. */
 export const takeBackRefusal = async (batch, product, entries, { ignoreClaim = false } = {}) => {
   if (batch.status === 'taken-back') return 'This batch was already taken back';
@@ -62,10 +67,7 @@ export const takeBackRefusal = async (batch, product, entries, { ignoreClaim = f
   for (const line of batch.lines) {
     const variant = product.variants.id(line.variantId);
     if (!variant) return `${line.variantLabel} is no longer on the article`;
-    if (variant.stock < line.quantity) {
-      const gone = line.quantity - Math.max(0, variant.stock);
-      return `${gone} of these ${line.variantLabel} pieces are sold or on orders — correct the quantity instead`;
-    }
+    if (variant.stock < line.quantity) return goneRefusal(line, variant.stock);
   }
   if (entries.some(e => TRUE_UP_MEMO.test(e.memo || ''))) {
     return 'Some of this batch was sold — correct it instead';
@@ -210,10 +212,7 @@ export const takeBackBatch = async (batch, { reason, userId }) => {
       const lineCost = line.costLines.reduce((s, c) => s + (c.amountPaisa || 0), 0);
       const { before } = await batchDeps.changeVariant(product._id, line.variantId, variant => {
         if (variant.stock < line.quantity) {
-          throw new ErrorResponse(
-            `${line.quantity - Math.max(0, variant.stock)} of these ${line.variantLabel} pieces are sold or on orders — correct the quantity instead`,
-            400
-          );
+          throw new ErrorResponse(goneRefusal(line, variant.stock), 400);
         }
         const remaining = variant.stock - line.quantity;
         const left = Math.max(0, toPaisa(variant.costPrice) * variant.stock - lineCost);

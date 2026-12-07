@@ -424,3 +424,107 @@ test('C12 adding or dropping a size is refused, nothing changes', async () => {
   );
   assert.equal(await JournalEntry.countDocuments(), entries);
 });
+
+/** 7 pieces closed at Rs 8,150 each from opening stock, then orders took the size 2 below zero (6 still held). */
+async function oversoldBatch({ article = true, size, stock = -2, reserved = 6 } = {}) {
+  const biz = await makeBusiness();
+  const product = await makeProduct(biz._id, [
+    { label: 'L', costPrice: 0, salePrice: 12500, stock: 0 }
+  ]);
+  const variantId = String(product.variants[0]._id);
+  const opening = amount => [{ label: 'Old Stock', amount, fund: 'opening' }];
+  const made = await runHandler(createBatch, {
+    body: {
+      business: String(biz._id),
+      product: String(product._id),
+      lines: [{ variantId, quantity: 7, costLines: opening(57050) }]
+    }
+  });
+  await runHandler(closeBatch, {
+    resource: await ProductionBatch.findById(made.body.data._id),
+    body: {}
+  });
+  await Product.updateOne(
+    { _id: product._id, 'variants._id': variantId },
+    {
+      $set: {
+        allowOversell: article,
+        'variants.$.stock': stock,
+        'variants.$.reserved': reserved,
+        ...(size === undefined ? {} : { 'variants.$.allowOversell': size })
+      }
+    }
+  );
+  const lines = (quantity, amount) => [{ variantId, quantity, costLines: opening(amount) }];
+  return { biz, product, variantId, batchId: made.body.data._id, lines };
+}
+
+const snapshot = async ctx => ({
+  product: JSON.stringify((await Product.findById(ctx.product._id)).toObject()),
+  entries: await JournalEntry.countDocuments(),
+  books: await books(ctx.biz),
+  corrections: (await ProductionBatch.findById(ctx.batchId)).corrections.length
+});
+
+test('B1 a size that keeps selling goes further below zero; only the opening stock and Inventory move', async () => {
+  const ctx = await oversoldBatch();
+  const before = await books(ctx.biz);
+  const out = await correct(ctx.batchId, admin, ctx.lines(6, 48900));
+  assert.equal(out.status, 200);
+  const v = await variantOf(ctx);
+  assert.equal(v.stock, -3);
+  assert.equal(v.reserved, 6);
+  assert.equal(v.costPrice, 8150);
+  const m = moved(before, await books(ctx.biz));
+  assert.deepEqual(Object.keys(m).sort(), [CODES.INVENTORY, CODES.OPENING_BALANCES].sort());
+  assert.equal(m[CODES.INVENTORY], -815000);
+  assert.equal(Math.abs(m[CODES.OPENING_BALANCES]), 815000);
+  assert.equal(await JournalEntry.countDocuments({ memo: /units already sold/ }), 0);
+  assert.equal(out.body.data.corrections.at(-1).lines[0].shortAfter, 3);
+});
+
+test('B2 an article that does not keep selling is refused, says it is short, and writes nothing', async () => {
+  const ctx = await oversoldBatch({ article: false });
+  const was = await snapshot(ctx);
+  await assert.rejects(correct(ctx.batchId, admin, ctx.lines(6, 48900)), /already 2 short/);
+  assert.deepEqual(await snapshot(ctx), was);
+});
+
+test('B3 a size switched off is refused even though the article keeps selling', async () => {
+  const ctx = await oversoldBatch({ size: false });
+  const was = await snapshot(ctx);
+  await assert.rejects(correct(ctx.batchId, admin, ctx.lines(6, 48900)), /already 2 short/);
+  assert.deepEqual(await snapshot(ctx), was);
+});
+
+test('B4 with 1 free and no overselling, lowering by 2 says how far it can go', async () => {
+  const ctx = await oversoldBatch({ article: false, stock: 1 });
+  await assert.rejects(correct(ctx.batchId, admin, ctx.lines(5, 40750)), err => {
+    assert.match(err.message, /Only 1 .*at most 1$/);
+    assert.doesNotMatch(err.message, /the rest sold/);
+    return true;
+  });
+});
+
+test('B5 with enough free pieces a lower quantity saves as before, with no shortage noted', async () => {
+  const ctx = await oversoldBatch({ article: false, stock: 3, reserved: 0 });
+  const out = await correct(ctx.batchId, admin, ctx.lines(6, 48900));
+  assert.equal((await variantOf(ctx)).stock, 2);
+  assert.equal(out.body.data.corrections.at(-1).lines[0].shortAfter ?? null, null);
+});
+
+test('B7 stock taken between the check and the write is refused and unwound', async () => {
+  const ctx = await oversoldBatch({ article: false, stock: 3, reserved: 0 });
+  const was = await snapshot(ctx);
+  batchDeps.changeVariant = async (productId, variantId, change) => {
+    await Product.updateOne(
+      { _id: productId, 'variants._id': variantId },
+      { $set: { 'variants.$.stock': 0 } }
+    );
+    return changeVariant(productId, variantId, change);
+  };
+  await assert.rejects(correct(ctx.batchId, admin, ctx.lines(6, 48900)), /at most 0/);
+  assert.equal(await JournalEntry.countDocuments(), was.entries);
+  assert.deepEqual(moved(was.books, await books(ctx.biz)), {});
+  assert.equal((await ProductionBatch.findById(ctx.batchId)).corrections.length, 0);
+});

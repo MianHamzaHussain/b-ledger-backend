@@ -15,6 +15,7 @@ import {
   orderUpdateSchema,
   orderStatusSchema,
   orderPaymentSchema,
+  orderTripCostSchema,
   orderExchangeReturnSchema,
   orderRefundReturnSchema,
   orderSwapSchema,
@@ -62,6 +63,7 @@ import {
   receiveReturn,
   updateOrderStatus,
   updateOrderPayment,
+  correctTripCost,
   updateOrderTracking,
   addDeliveryAttempt,
   updateOrderNote,
@@ -864,6 +866,38 @@ router.put(
   loadScoped(Order),
   validate(orderPaymentSchema),
   updateOrderPayment
+);
+
+/**
+ * @swagger
+ * /orders/{id}/trip-cost:
+ *   post:
+ *     tags: [Orders]
+ *     summary: Correct what a self delivery's trip cost
+ *     parameters:
+ *       - { in: path, name: id, required: true, schema: { type: string } }
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [deliveryCharge, reason]
+ *             properties:
+ *               deliveryCharge: { type: number }
+ *               costAccount: { type: string }
+ *               reason: { type: string }
+ *               confirmLargeTripCost: { type: boolean }
+ *     responses:
+ *       200: { description: Corrected }
+ *       400: { description: Not a delivered self delivery, or the books are locked }
+ */
+router.post(
+  '/:id/trip-cost',
+  can('orders', 'update'),
+  loadScoped(Order),
+  validate(orderTripCostSchema),
+  correctTripCost
 );
 
 /**

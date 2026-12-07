@@ -130,8 +130,10 @@ export const orderStatusSchema = z.object({
   collected: z.boolean().optional(),
   /** Where the collected cash (or our delivery cost) goes — a money account; Cash if left out. */
   collectInto: id.optional(),
-  /** What the delivery cost us was paid from; Cash if left out. */
+  /** What the trip cost was paid from — required with a trip cost on a self delivery. */
   costAccount: id.optional(),
+  /** A self-delivery trip cost as large as the customer's money is meant. */
+  confirmLargeTripCost: z.boolean().optional(),
   courier: id.optional(),
   /** The courier's bill for the outcome — the delivery fee on `delivered`, the
    *  return fee on `returned`. Optional: usually billed on the courier invoice. */
@@ -261,7 +263,24 @@ export const orderNoteSchema = z.object({
 });
 
 export const orderPaymentSchema = z.object({
-  paymentStatus: z.enum(['unpaid', 'paid'])
+  paymentStatus: z.enum(['unpaid', 'paid']),
+  /** No courier: the money account (or partner) the customer's money went into. Cash if left out. */
+  into: id.optional(),
+  /** Self delivery with no trip cost recorded yet: what the trip cost, in rupees. */
+  deliveryCharge: z.coerce.number().min(0, 'Trip cost can not be negative').optional(),
+  costAccount: id.optional(),
+  confirmLargeTripCost: z.boolean().optional()
+});
+
+export const orderTripCostSchema = z.object({
+  deliveryCharge: z.coerce.number().min(0, 'Trip cost can not be negative'),
+  costAccount: id.optional(),
+  confirmLargeTripCost: z.boolean().optional(),
+  reason: z
+    .string()
+    .trim()
+    .min(3, 'Say why it is being corrected')
+    .max(300, 'Keep the reason under 300 characters')
 });
 
 const reversalTrackingId = z.string().trim().max(60).optional();

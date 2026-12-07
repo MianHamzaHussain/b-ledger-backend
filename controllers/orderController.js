@@ -19,14 +19,15 @@ import {
   stockLines
 } from '../utils/orderStock.js';
 import { createCrudHandlers } from '../utils/crudController.js';
-import { reverseEntry } from '../utils/ledger.js';
+import { latestLock, reverseEntry } from '../utils/ledger.js';
 import {
-  postOrderSale,
-  postOrderRemittance,
-  postReturnCharge,
-  postDeliveryCharge,
-  computeRemittance
-} from '../utils/orderPosting.js';
+  assertTripCostSane,
+  postTripCost,
+  findTripCostEntry,
+  selfDeliveryDeps,
+  selfMoneyView
+} from '../utils/selfDelivery.js';
+import { postOrderSale, postReturnCharge, computeRemittance } from '../utils/orderPosting.js';
 import { notify } from '../utils/notify.js';
 import { pakistanDay } from '../utils/pakistanDay.js';
 import { orderSummary } from '../utils/orderSummary.js';
@@ -238,7 +239,8 @@ export const getOrder = asyncHandler(async (req, res) => {
       // A self-delivered parcel is NOT a counter sale (it is delivered later, takes advances and
       // can be sent back); it only shares the "nothing is withheld" figures.
       counterSale: !order.selfDelivery,
-      selfDelivery: Boolean(order.selfDelivery)
+      selfDelivery: Boolean(order.selfDelivery),
+      ...(order.selfDelivery ? await selfMoneyView(order) : {})
     };
   } else {
     const business = await Business.findById(order.business).select('codTax');
@@ -1340,6 +1342,14 @@ export const updateOrderStatus = asyncHandler(async (req, res, next) => {
   const chargeKnown = isOutcome && req.body.deliveryCharge !== undefined;
   const chargePaisa = chargeKnown ? toPaisa(req.body.deliveryCharge) : 0;
 
+  // Checked before anything is posted. A trip cost always says which account paid it — never Cash by default.
+  if (isOutcome && order.selfDelivery && chargePaisa > 0 && !req.body.costAccount) {
+    return next(new ErrorResponse('Choose what the trip cost was paid from', 400));
+  }
+  if (status === ORDER_STATUS.DELIVERED && order.selfDelivery && chargeKnown) {
+    assertTripCostSane(order, req.body.deliveryCharge, req.body.confirmLargeTripCost);
+  }
+
   if (status === ORDER_STATUS.DELIVERED && chargeKnown) {
     // The fee may exceed the COD — a fully prepaid parcel still costs a fee,
     // which the courier takes out of what it owes us on other orders.
@@ -1400,10 +1410,7 @@ export const updateOrderStatus = asyncHandler(async (req, res, next) => {
   // What it cost us to take it ourselves (petrol, rider) — an expense paid from a money account.
   if (selfDelivered && chargeKnown && chargePaisa > 0) {
     const from = await resolveMoney(order.business, { account: req.body.costAccount }, req.user);
-    await postDeliveryCharge(order, fromPaisa(chargePaisa), req.user.id, {
-      account: from.account,
-      note: req.body.note
-    });
+    await postTripCost(order, fromPaisa(chargePaisa), from.account, req.body.note, req.user.id);
   }
 
   // A return unwinds whatever was booked, and what the courier billed for the
@@ -1623,6 +1630,15 @@ export const updateOrderPayment = asyncHandler(async (req, res, next) => {
     return next(new ErrorResponse('Invalid payment status', 400));
   }
 
+  let tripEntry;
+  let paymentPosted;
+  if (paymentStatus === PAYMENT_STATUS.UNPAID) {
+    const { into, deliveryCharge } = req.body;
+    if (into !== undefined || deliveryCharge !== undefined) {
+      return next(new ErrorResponse('Those are only for marking an order paid', 400));
+    }
+  }
+
   if (paymentStatus === PAYMENT_STATUS.PAID) {
     // You can only be paid for something that was actually delivered.
     if (order.status !== ORDER_STATUS.DELIVERED) {
@@ -1634,13 +1650,65 @@ export const updateOrderPayment = asyncHandler(async (req, res, next) => {
       return next(new ErrorResponse("Record this parcel's payment on the courier's invoice", 400));
     }
 
+    const { into, deliveryCharge, costAccount, confirmLargeTripCost } = req.body;
+    if (into !== undefined && order.courier) {
+      return next(
+        new ErrorResponse("A courier's payment is recorded on its invoice or receipt", 400)
+      );
+    }
+    if (
+      (into !== undefined || deliveryCharge !== undefined) &&
+      order.paymentStatus === PAYMENT_STATUS.PAID
+    ) {
+      return next(new ErrorResponse('This order is already marked paid', 400));
+    }
+    if (deliveryCharge !== undefined) {
+      if (!order.selfDelivery) {
+        return next(new ErrorResponse('Only a self delivery has a trip cost to add', 400));
+      }
+      if (order.deliveryChargePaisa != null) {
+        return next(
+          new ErrorResponse('The trip cost is already recorded — correct it on the order', 400)
+        );
+      }
+      if (deliveryCharge > 0 && !costAccount) {
+        return next(new ErrorResponse('Choose what the trip cost was paid from', 400));
+      }
+      assertTripCostSane(order, deliveryCharge, confirmLargeTripCost);
+    }
+    // Both accounts are checked before anything is posted.
+    const money = into
+      ? await resolveMoney(order.business, { account: into }, req.user)
+      : undefined;
+    const costFrom =
+      deliveryCharge > 0
+        ? await resolveMoney(order.business, { account: costAccount }, req.user)
+        : undefined;
+    if (deliveryCharge !== undefined) {
+      tripEntry = await postTripCost(
+        order,
+        deliveryCharge,
+        costFrom?.account,
+        undefined,
+        req.user.id
+      );
+    }
+
     // Post the courier's remittance once — Bank in, delivery fee expensed. The
     // delivery charge was already captured at delivery, so we reuse it here
     // rather than asking again.
     if (!order.paymentEntry) {
-      const deliveryCharge = fromPaisa(order.deliveryChargePaisa || 0);
-      const entry = await postOrderRemittance(order, deliveryCharge, req.user.id);
-      if (entry) order.paymentEntry = entry._id;
+      const charge = fromPaisa(order.deliveryChargePaisa || 0);
+      try {
+        const entry = await selfDeliveryDeps.postRemittance(order, charge, req.user.id, {
+          account: money?.account
+        });
+        if (entry) order.paymentEntry = paymentPosted = entry._id;
+      } catch (err) {
+        // No transactions here: take the trip cost back out, so a failed payment leaves nothing behind.
+        if (tripEntry) await JournalEntry.deleteOne({ _id: tripEntry._id });
+        throw err;
+      }
     }
     // A counter sale is now paid in full — what the party page collected plus
     // whatever this entry just booked.
@@ -1689,7 +1757,14 @@ export const updateOrderPayment = asyncHandler(async (req, res, next) => {
   }
   order.paymentStatus = paymentStatus;
   order.updatedBy = req.user.id;
-  await order.save();
+  try {
+    await order.save();
+  } catch (err) {
+    // The order never said it was paid, so the money booked for it just now comes back out.
+    const posted = [paymentPosted, tripEntry?._id].filter(Boolean);
+    if (posted.length) await JournalEntry.deleteMany({ _id: { $in: posted } });
+    throw err;
+  }
 
   if (paymentStatus === PAYMENT_STATUS.PAID) {
     await notify({
@@ -1701,6 +1776,69 @@ export const updateOrderPayment = asyncHandler(async (req, res, next) => {
     });
   }
 
+  res.status(200).json({ success: true, data: order });
+});
+
+/**
+ * @desc   Correct (or add) what a self delivery's trip cost us. The new cost is posted, then the old entry reversed.
+ * @route  POST /api/v1/orders/:id/trip-cost  (orders:update — scoped)
+ */
+export const correctTripCost = asyncHandler(async (req, res, next) => {
+  const order = req.resource;
+  const { deliveryCharge, costAccount, confirmLargeTripCost, reason } = req.body;
+
+  if (!order.selfDelivery || order.status !== ORDER_STATUS.DELIVERED) {
+    return next(new ErrorResponse('Only a delivered self delivery has a trip cost', 400));
+  }
+  if (deliveryCharge > 0 && !costAccount) {
+    return next(new ErrorResponse('Choose what the trip cost was paid from', 400));
+  }
+  assertTripCostSane(order, deliveryCharge, confirmLargeTripCost);
+  const lockedThrough = await latestLock(order.business);
+  if (lockedThrough && new Date() <= lockedThrough) {
+    return next(
+      new ErrorResponse(
+        `The books are locked through ${pakistanDay(lockedThrough)}. A correction is posted today, so it has to wait`,
+        400
+      )
+    );
+  }
+  const from =
+    deliveryCharge > 0
+      ? await resolveMoney(order.business, { account: costAccount }, req.user)
+      : undefined;
+
+  const old = await findTripCostEntry(order);
+  const was = fromPaisa(order.deliveryChargePaisa || 0);
+  const made = [];
+  try {
+    const entry = await postTripCost(
+      order,
+      deliveryCharge,
+      from?.account,
+      reason.slice(0, 60),
+      req.user.id
+    );
+    if (entry) made.push(entry._id);
+    if (old) {
+      const mirror = await reverseEntry(old._id, {
+        userId: req.user.id,
+        memo: `Trip cost corrected — order #${order.orderNumber} — ${reason}`
+      });
+      made.push(mirror._id);
+    }
+    logActivity(order, req.user, {
+      kind: 'payment',
+      text: `Trip cost corrected: ${reason}`.slice(0, 200),
+      from: rupees(was),
+      to: rupees(deliveryCharge)
+    });
+    order.updatedBy = req.user.id;
+    await order.save();
+  } catch (err) {
+    if (made.length) await JournalEntry.deleteMany({ _id: { $in: made } });
+    throw err;
+  }
   res.status(200).json({ success: true, data: order });
 });
 
