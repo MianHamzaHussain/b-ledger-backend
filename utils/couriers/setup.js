@@ -76,10 +76,9 @@ export const createCourier = async ({ business, body, user }) => {
     }
     await Party.updateOne({ _id: party._id }, { $set: ready });
 
-    if (provider === 'postex') {
-      await courierWalletFor(business, party, user.id);
-      walletMade = true;
-    }
+    // Every courier gets its own wallet when it is connected (PostEx and TCS alike), never shared with another account.
+    await courierWalletFor(business, party, user.id);
+    walletMade = true;
     return {
       party: await Party.findById(party._id),
       addresses,

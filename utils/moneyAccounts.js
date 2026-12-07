@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
 import Account from '../models/Account.js';
 import Partner from '../models/Partner.js';
+import Party from '../models/Party.js';
 import ErrorResponse from './errorResponse.js';
 import { accountByCode, ensureChart, CODES } from './chartOfAccounts.js';
 import { accountBalance } from './ledger.js';
@@ -187,6 +188,23 @@ export const createMoneyAccount = async (business, { name, kind, number }, userI
 };
 
 /**
+ * A wallet's name. Two courier accounts in one business (two TCS accounts, say) each get their own wallet, and the
+ * name must tell them apart on every money list: the TCS account number is added, else a number.
+ */
+const walletName = async (business, courier) => {
+  const base = `${courier.name} wallet`;
+  const taken = new Set(
+    (await Account.find({ business }).select('name').lean()).map(a => a.name.toLowerCase())
+  );
+  if (!taken.has(base.toLowerCase())) return base;
+  const account = courier.integration?.accountNumber;
+  if (account && !taken.has(`${base} (${account})`.toLowerCase())) return `${base} (${account})`;
+  let n = 2;
+  while (taken.has(`${base} ${n}`.toLowerCase())) n += 1;
+  return `${base} ${n}`;
+};
+
+/**
  * The wallet of one courier — money the courier is holding for the shop — made the first time it is needed.
  * A normal wallet-kind money account, flagged `heldByCourier` so it can be moved out but never spent.
  */
@@ -196,7 +214,7 @@ export const courierWalletFor = async (business, courier, userId) => {
 
   const made = await createMoneyAccount(
     business,
-    { name: `${courier.name} wallet`, kind: MONEY_KINDS.WALLET },
+    { name: await walletName(business, courier), kind: MONEY_KINDS.WALLET },
     userId
   );
   try {
@@ -213,4 +231,25 @@ export const courierWalletFor = async (business, courier, userId) => {
     }
     throw err;
   }
+};
+
+/**
+ * Every connected courier (a provider and a saved key) has its own wallet from the day it is connected, so its page,
+ * receipts and Move money are there before the first payout. Fills in the ones made before this rule; safe to repeat.
+ */
+export const ensureCourierWallets = async (filter = {}) => {
+  const have = await Account.distinct('courier', { courier: { $exists: true } });
+  const missing = await Party.find({
+    $and: [
+      filter,
+      { 'integration.provider': { $exists: true }, 'integration.hasToken': true },
+      { _id: { $nin: have } }
+    ]
+  });
+  let made = 0;
+  for (const party of missing) {
+    await courierWalletFor(party.business, party, party.updatedBy ?? party.createdBy);
+    made += 1;
+  }
+  return made;
 };

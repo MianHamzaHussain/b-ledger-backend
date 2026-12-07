@@ -46,7 +46,7 @@ afterEach(async () => {
 const walletOf = (biz, courier) => Account.findOne({ business: biz._id, courier: courier._id });
 const balanceOf = async (biz, account) => accountBalance(biz._id, account._id);
 
-test('off by default: a paid parcel is left alone and no wallet is made', async () => {
+test('off by default: a paid parcel is left alone; the wallet made on connection stays empty', async () => {
   const { order, courier, biz } = await deliveredParcel();
   assert.equal((await Order.findById(order._id)).status, 'delivered');
 
@@ -58,7 +58,8 @@ test('off by default: a paid parcel is left alone and no wallet is made', async 
     charges: 0,
     errors: 0
   });
-  assert.equal(await walletOf(biz, courier), null);
+  const wallet = await walletOf(biz, courier);
+  assert.equal(wallet ? await balanceOf(biz, wallet) : 0, 0);
   assert.equal((await Order.findById(order._id)).paymentStatus, 'unpaid');
 });
 

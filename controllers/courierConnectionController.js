@@ -8,6 +8,7 @@ import { assertTestAllowed, sharedConnections, tcsFacts } from '../utils/courier
 import { inScope } from '../utils/scope.js';
 import { connectionView } from '../utils/couriers/connectionView.js';
 import { PARTY_TYPES } from '../utils/constants.js';
+import { ensureCourierWallets } from '../utils/moneyAccounts.js';
 
 /**
  * A courier's connection to its own service (PostEx and TCS): the key, which pickup address to book
@@ -184,6 +185,9 @@ export const saveConnection = asyncHandler(async (req, res) => {
       alsoUpdated.push(String(other._id));
     }
   }
+
+  // Connected from the Khata (or the token saved for another business on the account): its wallet exists from now on.
+  await ensureCourierWallets({ _id: { $in: [party._id, ...alsoUpdated] } });
 
   const saved = await Party.findById(party._id);
   res.status(200).json({

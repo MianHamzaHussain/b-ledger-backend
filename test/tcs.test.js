@@ -13,6 +13,7 @@ import {
   userId
 } from './helpers/db.js';
 import Party from '../models/Party.js';
+import Account from '../models/Account.js';
 import Notification from '../models/Notification.js';
 import { saveConnection, getConnection } from '../controllers/courierConnectionController.js';
 import { courierConnectionSchema } from '../schemas/parties.js';
@@ -535,8 +536,65 @@ test('adding a TCS courier in one step: its facts are saved and the sign-in form
   assert.equal(link.tokenExpiresAt.getTime(), EXP * 1000);
   assert.equal(link.pickupAddressCode, '00090', 'the only pickup point is chosen');
   assert.equal(link.autoConfirm, false, 'automatic delivered/returned stays off for TCS');
+  const wallet = await Account.findOne({ business: biz._id, courier: out.party._id });
+  assert.ok(wallet?.heldByCourier, 'TCS gets its own wallet when connected, like PostEx');
 
   const names = PROVIDER_FORMS.tcs.fields.map(f => f.label).join(' ');
   assert.doesNotMatch(names, /bearer|jwt|accesstoken|cost center|endpoint/i);
   assert.ok(PROVIDER_FORMS.tcs.fields.find(f => f.name === 'environment').choices.length === 2);
+});
+
+test('W5 a TCS courier that fails its test leaves no party and no wallet', async () => {
+  const biz = await makeBusiness({ name: 'A failing shop' });
+  fakeTcs({ authStatus: 401 });
+  await assert.rejects(
+    createCourier({
+      business: biz._id,
+      user: admin,
+      body: {
+        name: 'TCS',
+        provider: 'tcs',
+        credentials: CREDS,
+        accountNumber: ACCOUNT,
+        environment: 'live'
+      }
+    })
+  );
+  assert.equal(await Party.countDocuments({ business: biz._id }), 0);
+  assert.equal(await Account.countDocuments({ business: biz._id, courier: { $exists: true } }), 0);
+});
+
+test('W6 two businesses on one TCS account each get their own wallet, in their own business', async () => {
+  fakeTcs();
+  const add = async name => {
+    const biz = await makeBusiness({ name });
+    const out = await createCourier({
+      business: biz._id,
+      user: admin,
+      body: {
+        name: 'TCS',
+        provider: 'tcs',
+        credentials: CREDS,
+        accountNumber: ACCOUNT,
+        environment: 'live'
+      }
+    });
+    return { biz, party: out.party };
+  };
+  const one = await add('Shared one');
+  const two = await add('Shared two');
+  await Account.deleteMany({ courier: two.party._id });
+  await runHandler(saveConnection, {
+    resource: await Party.findById(one.party._id),
+    user: admin,
+    body: courierConnectionSchema.parse({
+      credentials: CREDS,
+      alsoUpdate: [String(two.party._id)]
+    })
+  });
+  for (const { biz, party } of [one, two]) {
+    const wallets = await Account.find({ business: biz._id, courier: { $exists: true } });
+    assert.equal(wallets.length, 1);
+    assert.equal(String(wallets[0].courier), String(party._id));
+  }
 });
