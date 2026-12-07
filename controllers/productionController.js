@@ -15,7 +15,8 @@ import { resolveMoney } from '../utils/moneyAccounts.js';
 import { assertStitchesSizes } from '../utils/businessCategories.js';
 import { userCan } from '../utils/permissions.js';
 import { latestLock } from '../utils/ledger.js';
-import { correctionMoney, batchDeps } from '../utils/batchMoney.js';
+import { canOversell } from '../utils/stock.js';
+import { correctionMoney, batchDeps, lowerRefusal } from '../utils/batchMoney.js';
 import { planTakeBack, takeBackBatch } from '../utils/batchTakeBack.js';
 import { batchCorrectionSchema } from '../schemas/production.js';
 import JournalEntry from '../models/JournalEntry.js';
@@ -521,17 +522,22 @@ const correctClosedBatch = async (req, res, next) => {
       plan.costLinesChanged ||
       plan.priceChanged;
 
+    // A size that keeps selling when out of stock may go below zero, as an order may take it (§10.8).
     const drop = plan.qtyFrom - plan.qtyTo;
-    if (drop > 0 && variant.stock < drop) {
-      const free = Math.max(0, variant.stock);
-      const onOrders = variant.reserved ?? 0;
+    if (drop > 0 && variant.stock < drop && !canOversell(prod, variant)) {
       return next(
         new ErrorResponse(
-          `Only ${free} ${prod.name} ${line.variantLabel} are free to sell (${onOrders} on orders, the rest sold) — you can lower it by at most ${free}`,
+          lowerRefusal({
+            article: prod.name,
+            size: line.variantLabel,
+            stock: variant.stock,
+            reserved: variant.reserved ?? 0
+          }),
           400
         )
       );
     }
+    if (drop > 0 && variant.stock < drop) plan.shortAfter = drop - variant.stock;
     Object.assign(
       plan,
       correctionMoney({
@@ -624,9 +630,14 @@ const correctClosedBatch = async (req, res, next) => {
       const qty = plan.qtyTo - plan.qtyFrom;
       if (!qty && !plan.inventoryMove) continue;
       const { before } = await batchDeps.changeVariant(prod._id, plan.line.variantId, current => {
-        if (qty < 0 && current.stock < -qty) {
+        if (qty < 0 && current.stock < -qty && !canOversell(prod, current)) {
           throw new ErrorResponse(
-            `Only ${Math.max(0, current.stock)} ${prod.name} ${plan.line.variantLabel} are free to sell now — you can lower it by at most ${Math.max(0, current.stock)}`,
+            lowerRefusal({
+              article: prod.name,
+              size: plan.line.variantLabel,
+              stock: current.stock,
+              reserved: current.reserved ?? 0
+            }),
             400
           );
         }
@@ -669,7 +680,8 @@ const correctClosedBatch = async (req, res, next) => {
           costFromPaisa: p.costFrom,
           costToPaisa: p.costTo,
           saleFrom: p.saleFrom,
-          saleTo: p.saleTo
+          saleTo: p.saleTo,
+          shortAfter: p.shortAfter
         })),
       entries: created
     });

@@ -118,7 +118,9 @@ const CorrectionSchema = new mongoose.Schema(
           costFromPaisa: Number,
           costToPaisa: Number,
           saleFrom: Number,
-          saleTo: Number
+          saleTo: Number,
+          /** Pieces this size is short after the correction (a size that may be sold when out of stock). */
+          shortAfter: Number
         },
         { _id: false }
       )

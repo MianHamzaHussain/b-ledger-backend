@@ -21,5 +21,14 @@ export const correctionMoney = ({ oldQty, oldCostPaisa, newQty, newCostPaisa, fr
   return { gone, soldShare, inventoryMove: newCostPaisa - oldCostPaisa - soldShare };
 };
 
+/**
+ * Why a size that may not be sold when out of stock can not be lowered by this much. `stock` is free to sell (negative =
+ * short); a shortage is said as one, never shown as 0.
+ */
+export const lowerRefusal = ({ article, size, stock, reserved }) =>
+  stock >= 0
+    ? `Only ${stock} ${article} ${size} are free to sell (${reserved} on orders) — you can lower it by at most ${stock}`
+    : `${article} ${size} is already ${-stock} short (${reserved} on orders) — cancel or change those orders first, or turn on Keep selling when out of stock for this size`;
+
 /** Tests replace `changeVariant` to make a stock write fail half-way. */
 export const batchDeps = { changeVariant };

@@ -285,3 +285,19 @@ test('a locked today and a draft are refused in words', async () => {
   });
   await refused(take(batchId), /books are locked/);
 });
+
+test('B6 a size already short is refused in real numbers, and nothing is written', async () => {
+  const ctx = await setup();
+  const batchId = await close(ctx, [
+    { variantId: ctx.ids[0], quantity: 10, costLines: costLines(10000) }
+  ]);
+  await Product.updateOne(
+    { _id: ctx.product._id, 'variants._id': ctx.ids[0] },
+    { $inc: { 'variants.$.stock': -11, totalStock: -11 } }
+  );
+  const entries = await JournalEntry.countDocuments();
+  const was = await shelf(ctx);
+  await refused(take(batchId), /M: all 10 are sold or on orders, and it is 1 short/);
+  assert.equal(await JournalEntry.countDocuments(), entries);
+  assert.equal(await shelf(ctx), was);
+});
