@@ -74,6 +74,8 @@ const move = (order, body) =>
 const sendSelf = async (order, extra = {}) =>
   move(order, { status: 'dispatched', selfDelivery: true, deliveredBy: 'Ali', ...extra });
 
+const cashOf = async biz => String((await accountByCode(biz._id, CODES.CASH))._id);
+
 const balance = async (biz, code) =>
   accountBalance(biz._id, (await accountByCode(biz._id, code))._id);
 
@@ -136,6 +138,7 @@ test('what the trip cost us is a delivery expense paid from Cash, with its note'
   await move(await Order.findById(order._id), {
     status: 'delivered',
     deliveryCharge: 600,
+    costAccount: await cashOf(biz),
     note: 'petrol + toll'
   });
 
@@ -158,7 +161,11 @@ test('a real courier order still withholds the 2% + 2%', async () => {
 test('returned: the sale is undone and the trip back can be booked as a cost', async () => {
   const { biz, order } = await place();
   await sendSelf(order);
-  await move(await Order.findById(order._id), { status: 'returned', deliveryCharge: 400 });
+  await move(await Order.findById(order._id), {
+    status: 'returned',
+    deliveryCharge: 400,
+    costAccount: await cashOf(biz)
+  });
   assert.equal((await Order.findById(order._id)).status, 'returned');
   assert.equal(await balance(biz, CODES.RETURN_CHARGES), toPaisa(400));
 });
@@ -183,7 +190,11 @@ test('delivered-by names already used are suggested, newest first, per business'
 test('the courier report keeps self parcels out of the couriers and lists them per person', async () => {
   const { biz, order } = await place();
   await sendSelf(order, { deliveredBy: 'Ali' });
-  await move(await Order.findById(order._id), { status: 'delivered', deliveryCharge: 600 });
+  await move(await Order.findById(order._id), {
+    status: 'delivered',
+    deliveryCharge: 600,
+    costAccount: await cashOf(biz)
+  });
   const day = pakistanDay();
   const out = await courierPerformance(String(biz._id), { from: day, to: day, by: 'courier' });
 

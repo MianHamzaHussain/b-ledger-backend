@@ -130,7 +130,7 @@ export const orderStatusSchema = z.object({
   collected: z.boolean().optional(),
   /** Where the collected cash (or our delivery cost) goes — a money account; Cash if left out. */
   collectInto: id.optional(),
-  /** What the delivery cost us was paid from; Cash if left out. */
+  /** What the trip cost was paid from — required with a trip cost on a self delivery. */
   costAccount: id.optional(),
   /** A self-delivery trip cost as large as the customer's money is meant. */
   confirmLargeTripCost: z.boolean().optional(),

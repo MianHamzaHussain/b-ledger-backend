@@ -92,7 +92,8 @@ const correct = async (ctx, body) =>
 const delivered = async (extra = {}) => {
   const ctx = await place();
   await move(ctx, { status: 'dispatched', selfDelivery: true, deliveredBy: 'Ali' });
-  await move(ctx, { status: 'delivered', collected: false, ...extra });
+  const from = extra.deliveryCharge > 0 ? { costAccount: String(ctx.cash._id) } : {};
+  await move(ctx, { status: 'delivered', collected: false, ...from, ...extra });
   return ctx;
 };
 const bal = async (ctx, account) => accountBalance(ctx.biz._id, account._id);
@@ -172,7 +173,12 @@ test("T6 the customer's balance typed as the trip cost is stopped unless confirm
   const second = await place();
   await move(second, { status: 'dispatched', selfDelivery: true, deliveredBy: 'Ali' });
   await assert.rejects(
-    move(second, { status: 'delivered', collected: false, deliveryCharge: COD }),
+    move(second, {
+      status: 'delivered',
+      collected: false,
+      deliveryCharge: COD,
+      costAccount: String(second.cash._id)
+    }),
     /That is what the customer owes/
   );
   assert.equal((await load(second)).status, 'dispatched', 'nothing moved');
@@ -291,4 +297,44 @@ test('T12 money collected at the door names its account', async () => {
     .remittance;
   assert.equal(r.moneyWentInto, 'Meezan');
   assert.equal(r.tripCost, null);
+});
+
+test('T13 a trip cost with no account is refused at Delivered and at Returned, and nothing moves', async () => {
+  for (const status of ['delivered', 'returned']) {
+    const ctx = await place();
+    await move(ctx, { status: 'dispatched', selfDelivery: true, deliveredBy: 'Ali' });
+    const was = await money(ctx);
+    await assert.rejects(
+      move(ctx, { status, collected: false, deliveryCharge: 300 }),
+      /Choose what the trip cost was paid from/
+    );
+    assert.deepEqual(await money(ctx), was);
+    assert.equal((await load(ctx)).status, 'dispatched', status);
+  }
+});
+
+test('T14 marking paid that fails at the last save takes back the payment and the trip cost', async () => {
+  const ctx = await delivered();
+  const was = await money(ctx);
+  const doc = await load(ctx);
+  doc.save = async () => {
+    throw new Error('save failed');
+  };
+  await assert.rejects(
+    runHandler(updateOrderPayment, {
+      user: admin,
+      resource: doc,
+      body: orderPaymentSchema.parse({
+        paymentStatus: 'paid',
+        into: String(ctx.bank._id),
+        deliveryCharge: 300,
+        costAccount: String(ctx.cash._id)
+      })
+    }),
+    /save failed/
+  );
+  assert.deepEqual(await money(ctx), was);
+  const fresh = await load(ctx);
+  assert.equal(fresh.paymentStatus, 'unpaid');
+  assert.equal(fresh.deliveryChargePaisa ?? null, null);
 });

@@ -1342,7 +1342,10 @@ export const updateOrderStatus = asyncHandler(async (req, res, next) => {
   const chargeKnown = isOutcome && req.body.deliveryCharge !== undefined;
   const chargePaisa = chargeKnown ? toPaisa(req.body.deliveryCharge) : 0;
 
-  // Checked before anything is posted.
+  // Checked before anything is posted. A trip cost always says which account paid it — never Cash by default.
+  if (isOutcome && order.selfDelivery && chargePaisa > 0 && !req.body.costAccount) {
+    return next(new ErrorResponse('Choose what the trip cost was paid from', 400));
+  }
   if (status === ORDER_STATUS.DELIVERED && order.selfDelivery && chargeKnown) {
     assertTripCostSane(order, req.body.deliveryCharge, req.body.confirmLargeTripCost);
   }
@@ -1628,6 +1631,7 @@ export const updateOrderPayment = asyncHandler(async (req, res, next) => {
   }
 
   let tripEntry;
+  let paymentPosted;
   if (paymentStatus === PAYMENT_STATUS.UNPAID) {
     const { into, deliveryCharge } = req.body;
     if (into !== undefined || deliveryCharge !== undefined) {
@@ -1699,7 +1703,7 @@ export const updateOrderPayment = asyncHandler(async (req, res, next) => {
         const entry = await selfDeliveryDeps.postRemittance(order, charge, req.user.id, {
           account: money?.account
         });
-        if (entry) order.paymentEntry = entry._id;
+        if (entry) order.paymentEntry = paymentPosted = entry._id;
       } catch (err) {
         // No transactions here: take the trip cost back out, so a failed payment leaves nothing behind.
         if (tripEntry) await JournalEntry.deleteOne({ _id: tripEntry._id });
@@ -1753,7 +1757,14 @@ export const updateOrderPayment = asyncHandler(async (req, res, next) => {
   }
   order.paymentStatus = paymentStatus;
   order.updatedBy = req.user.id;
-  await order.save();
+  try {
+    await order.save();
+  } catch (err) {
+    // The order never said it was paid, so the money booked for it just now comes back out.
+    const posted = [paymentPosted, tripEntry?._id].filter(Boolean);
+    if (posted.length) await JournalEntry.deleteMany({ _id: { $in: posted } });
+    throw err;
+  }
 
   if (paymentStatus === PAYMENT_STATUS.PAID) {
     await notify({
