@@ -26,13 +26,7 @@ import {
   findTripCostEntry,
   selfDeliveryDeps
 } from '../utils/selfDelivery.js';
-import {
-  postOrderSale,
-  postOrderRemittance,
-  postReturnCharge,
-  postDeliveryCharge,
-  computeRemittance
-} from '../utils/orderPosting.js';
+import { postOrderSale, postReturnCharge, computeRemittance } from '../utils/orderPosting.js';
 import { notify } from '../utils/notify.js';
 import { pakistanDay } from '../utils/pakistanDay.js';
 import { orderSummary } from '../utils/orderSummary.js';
