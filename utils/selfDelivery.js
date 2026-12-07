@@ -1,3 +1,4 @@
+import Account from '../models/Account.js';
 import JournalEntry from '../models/JournalEntry.js';
 import ErrorResponse from './errorResponse.js';
 import { postDeliveryCharge, postOrderRemittance } from './orderPosting.js';
@@ -53,4 +54,28 @@ export const findTripCostEntry = async order => {
     ).map(e => String(e.reversalOf))
   );
   return found.find(e => !reversed.has(String(e._id))) ?? null;
+};
+
+const nameOf = async id =>
+  id ? ((await Account.findById(id).select('name').lean())?.name ?? null) : null;
+
+/**
+ * Where a self delivery's money went, in names, read from the books so it is right for older orders too: the trip cost and the
+ * account that paid it (null while not recorded), and the account the customer's money went into (null while not collected).
+ */
+export const selfMoneyView = async order => {
+  const tripEntry = await findTripCostEntry(order);
+  const trip = tripEntry ? await JournalEntry.findById(tripEntry._id).select('lines').lean() : null;
+  const tripFromLine = trip?.lines.find(l => l.creditPaisa > 0);
+
+  let intoId = order.selfCollectAccount;
+  if (!intoId && order.paymentEntry) {
+    const paid = await JournalEntry.findById(order.paymentEntry).select('lines').lean();
+    intoId = paid?.lines.find(l => l.debitPaisa > 0)?.account;
+  }
+  return {
+    tripCost: order.deliveryChargePaisa == null ? null : order.deliveryChargePaisa / 100,
+    tripPaidFrom: await nameOf(tripFromLine?.account),
+    moneyWentInto: await nameOf(intoId)
+  };
 };

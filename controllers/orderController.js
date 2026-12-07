@@ -24,7 +24,8 @@ import {
   assertTripCostSane,
   postTripCost,
   findTripCostEntry,
-  selfDeliveryDeps
+  selfDeliveryDeps,
+  selfMoneyView
 } from '../utils/selfDelivery.js';
 import { postOrderSale, postReturnCharge, computeRemittance } from '../utils/orderPosting.js';
 import { notify } from '../utils/notify.js';
@@ -238,7 +239,8 @@ export const getOrder = asyncHandler(async (req, res) => {
       // A self-delivered parcel is NOT a counter sale (it is delivered later, takes advances and
       // can be sent back); it only shares the "nothing is withheld" figures.
       counterSale: !order.selfDelivery,
-      selfDelivery: Boolean(order.selfDelivery)
+      selfDelivery: Boolean(order.selfDelivery),
+      ...(order.selfDelivery ? await selfMoneyView(order) : {})
     };
   } else {
     const business = await Business.findById(order.business).select('codTax');

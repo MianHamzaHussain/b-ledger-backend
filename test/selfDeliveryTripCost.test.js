@@ -17,7 +17,8 @@ import {
   createOrder,
   updateOrderStatus,
   updateOrderPayment,
-  correctTripCost
+  correctTripCost,
+  getOrder
 } from '../controllers/orderController.js';
 import {
   orderCreateSchema,
@@ -251,4 +252,43 @@ test('T10 unmarking paid reverses the payment and keeps the trip cost', async ()
   assert.equal(await owed(ctx), toPaisa(COD));
   assert.equal(await expense(ctx), toPaisa(300));
   assert.equal((await load(ctx)).deliveryChargePaisa, toPaisa(300));
+});
+
+test('T11 the order page names where the trip cost was paid from and where the money went', async () => {
+  const ctx = await delivered();
+  const view = async () =>
+    (await runHandler(getOrder, { user: admin, resource: await load(ctx) })).body.data.remittance;
+  let r = await view();
+  assert.equal(r.tripCost, null);
+  assert.equal(r.moneyWentInto, null, 'not collected yet');
+
+  await pay(ctx, {
+    paymentStatus: 'paid',
+    into: String(ctx.bank._id),
+    deliveryCharge: 300,
+    costAccount: String(ctx.cash._id)
+  });
+  r = await view();
+  assert.equal(r.tripCost, 300);
+  assert.equal(r.tripPaidFrom, ctx.cash.name);
+  assert.equal(r.moneyWentInto, 'Meezan');
+
+  await correct(ctx, {
+    deliveryCharge: 250,
+    costAccount: String(ctx.bank._id),
+    reason: 'Paid from the bank'
+  });
+  r = await view();
+  assert.equal(r.tripCost, 250);
+  assert.equal(r.tripPaidFrom, 'Meezan', 'the corrected entry, not the reversed one');
+});
+
+test('T12 money collected at the door names its account', async () => {
+  const ctx = await place();
+  await move(ctx, { status: 'dispatched', selfDelivery: true, deliveredBy: 'Ali' });
+  await move(ctx, { status: 'delivered', collectInto: String(ctx.bank._id) });
+  const r = (await runHandler(getOrder, { user: admin, resource: await load(ctx) })).body.data
+    .remittance;
+  assert.equal(r.moneyWentInto, 'Meezan');
+  assert.equal(r.tripCost, null);
 });
