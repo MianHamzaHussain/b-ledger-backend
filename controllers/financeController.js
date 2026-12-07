@@ -739,7 +739,7 @@ export const getJournal = asyncHandler(async (req, res, next) => {
       canReverse,
       reverseHint:
         !isReversal && !isReversed && !canReverseInBooks(e.source?.kind)
-          ? reverseMessage(e.source?.kind)
+          ? reverseMessage(e.source?.kind, e)
           : null
     };
   });
@@ -787,7 +787,7 @@ export const reverseJournalEntry = asyncHandler(async (req, res, next) => {
   // Anything else that belongs to a record (a goods receipt, an order's sale, a batch, a reseller handover…) is undone on that
   // record — here it would leave the stock and the books out of step.
   if (!canReverseInBooks(entry.source?.kind)) {
-    return next(new ErrorResponse(reverseMessage(entry.source?.kind), 400));
+    return next(new ErrorResponse(reverseMessage(entry.source?.kind, entry), 400));
   }
 
   // An asset's sale is undone on the asset; a sold asset's purchase can not be reversed under it.

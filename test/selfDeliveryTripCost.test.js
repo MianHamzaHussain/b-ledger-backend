@@ -1,0 +1,254 @@
+import { test, before, after, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  connect,
+  clear,
+  disconnect,
+  makeBusiness,
+  makeProduct,
+  runHandler,
+  userId
+} from './helpers/db.js';
+import Order from '../models/Order.js';
+import JournalEntry from '../models/JournalEntry.js';
+import PeriodLock from '../models/PeriodLock.js';
+import '../models/Category.js';
+import {
+  createOrder,
+  updateOrderStatus,
+  updateOrderPayment,
+  correctTripCost
+} from '../controllers/orderController.js';
+import {
+  orderCreateSchema,
+  orderStatusSchema,
+  orderPaymentSchema,
+  orderTripCostSchema
+} from '../schemas/orders.js';
+import { accountByCode, CODES, ensureChart } from '../utils/chartOfAccounts.js';
+import { accountBalance } from '../utils/ledger.js';
+import { createMoneyAccount } from '../utils/moneyAccounts.js';
+import { selfDeliveryDeps } from '../utils/selfDelivery.js';
+import { toPaisa } from '../utils/money.js';
+
+/** A self delivery's trip cost: left open at Delivered, added at Mark paid, corrected on the order, guarded. */
+const realRemittance = selfDeliveryDeps.postRemittance;
+before(connect);
+after(disconnect);
+afterEach(async () => {
+  selfDeliveryDeps.postRemittance = realRemittance;
+  await clear();
+});
+
+const admin = { id: userId, role: { fullAccess: true } };
+const COD = 5000;
+
+let n = 0;
+const place = async () => {
+  const biz = await makeBusiness({ name: `Trip ${(n += 1)}` });
+  await ensureChart(biz._id);
+  const product = await makeProduct(biz._id);
+  const out = await runHandler(createOrder, {
+    user: admin,
+    body: orderCreateSchema.parse({
+      business: String(biz._id),
+      customerName: 'Sana',
+      contactNumber: '03004445555',
+      items: [
+        {
+          product: String(product._id),
+          variantId: String(product.variants[0]._id),
+          quantity: 1,
+          unitPrice: COD
+        }
+      ]
+    })
+  });
+  const bank = await createMoneyAccount(biz._id, { name: 'Meezan', kind: 'bank' }, userId);
+  const cash = await accountByCode(biz._id, CODES.CASH);
+  return { biz, id: out.body.data._id, bank, cash };
+};
+
+const load = ctx => Order.findById(ctx.id);
+const move = async (ctx, body) =>
+  runHandler(updateOrderStatus, {
+    user: admin,
+    resource: await load(ctx),
+    body: orderStatusSchema.parse(body)
+  });
+const pay = async (ctx, body) =>
+  runHandler(updateOrderPayment, {
+    user: admin,
+    resource: await load(ctx),
+    body: orderPaymentSchema.parse(body)
+  });
+const correct = async (ctx, body) =>
+  runHandler(correctTripCost, {
+    user: admin,
+    resource: await load(ctx),
+    body: orderTripCostSchema.parse(body)
+  });
+const delivered = async (extra = {}) => {
+  const ctx = await place();
+  await move(ctx, { status: 'dispatched', selfDelivery: true, deliveredBy: 'Ali' });
+  await move(ctx, { status: 'delivered', collected: false, ...extra });
+  return ctx;
+};
+const bal = async (ctx, account) => accountBalance(ctx.biz._id, account._id);
+const byCode = async (ctx, code) => bal(ctx, await accountByCode(ctx.biz._id, code));
+const expense = ctx => byCode(ctx, CODES.DELIVERY_CHARGES);
+const owed = ctx => byCode(ctx, CODES.ACCOUNTS_RECEIVABLE);
+const money = async ctx => ({
+  bank: await bal(ctx, ctx.bank),
+  cash: await bal(ctx, ctx.cash),
+  expense: await expense(ctx),
+  owed: await owed(ctx),
+  entries: await JournalEntry.countDocuments()
+});
+
+test('T1 delivered with the trip cost left blank: nothing booked for it, the customer owes', async () => {
+  const ctx = await delivered();
+  assert.equal((await load(ctx)).deliveryChargePaisa ?? null, null);
+  assert.equal(await expense(ctx), 0);
+  assert.equal(await owed(ctx), toPaisa(COD));
+});
+
+test('T2 marked paid into the bank with the trip cost from cash', async () => {
+  const ctx = await delivered();
+  await pay(ctx, {
+    paymentStatus: 'paid',
+    into: String(ctx.bank._id),
+    deliveryCharge: 300,
+    costAccount: String(ctx.cash._id)
+  });
+  const order = await load(ctx);
+  assert.equal(order.paymentStatus, 'paid');
+  assert.ok(order.deliveryChargeEntry);
+  assert.equal(await bal(ctx, ctx.bank), toPaisa(COD));
+  assert.equal(await bal(ctx, ctx.cash), -toPaisa(300));
+  assert.equal(await expense(ctx), toPaisa(300));
+  assert.equal(await owed(ctx), 0);
+});
+
+test('T3 marked paid with no account goes to Cash, as before', async () => {
+  const ctx = await delivered();
+  await pay(ctx, { paymentStatus: 'paid' });
+  assert.equal(await bal(ctx, ctx.cash), toPaisa(COD));
+  assert.equal(await expense(ctx), 0);
+});
+
+test('T4 a trip cost already recorded can not be added again', async () => {
+  const ctx = await delivered({ deliveryCharge: 200 });
+  const was = await money(ctx);
+  await assert.rejects(
+    pay(ctx, { paymentStatus: 'paid', deliveryCharge: 100, costAccount: String(ctx.cash._id) }),
+    /already recorded/
+  );
+  assert.deepEqual(await money(ctx), was);
+});
+
+test('T5 a courier order takes no money account when marked paid', async () => {
+  const ctx = await place();
+  await Order.updateOne(
+    { _id: ctx.id },
+    { $set: { status: 'delivered', courier: ctx.biz._id, deliveryChargePaisa: 100 } }
+  );
+  await assert.rejects(
+    pay(ctx, { paymentStatus: 'paid', into: String(ctx.bank._id) }),
+    /invoice or receipt/
+  );
+});
+
+test("T6 the customer's balance typed as the trip cost is stopped unless confirmed", async () => {
+  const ctx = await delivered();
+  const was = await money(ctx);
+  const body = { paymentStatus: 'paid', deliveryCharge: COD, costAccount: String(ctx.bank._id) };
+  await assert.rejects(pay(ctx, body), /That is what the customer owes/);
+  assert.deepEqual(await money(ctx), was);
+  await pay(ctx, { ...body, confirmLargeTripCost: true });
+  assert.equal(await expense(ctx), toPaisa(COD));
+
+  const second = await place();
+  await move(second, { status: 'dispatched', selfDelivery: true, deliveredBy: 'Ali' });
+  await assert.rejects(
+    move(second, { status: 'delivered', collected: false, deliveryCharge: COD }),
+    /That is what the customer owes/
+  );
+  assert.equal((await load(second)).status, 'dispatched', 'nothing moved');
+});
+
+test('T7 a wrong trip cost is corrected: reversed, re-posted and noted', async () => {
+  const ctx = await place();
+  await move(ctx, { status: 'dispatched', selfDelivery: true, deliveredBy: 'Ali' });
+  await move(ctx, {
+    status: 'delivered',
+    collected: false,
+    deliveryCharge: COD,
+    costAccount: String(ctx.bank._id),
+    confirmLargeTripCost: true
+  });
+  await correct(ctx, { deliveryCharge: 0, reason: 'The balance was typed by mistake' });
+  assert.equal(await bal(ctx, ctx.bank), 0);
+  assert.equal(await expense(ctx), 0);
+  assert.equal(await JournalEntry.countDocuments({ reversalOf: { $ne: null } }), 1);
+  let order = await load(ctx);
+  assert.equal(order.activity.filter(a => /Trip cost corrected/.test(a.text)).length, 1);
+
+  await correct(ctx, {
+    deliveryCharge: 300,
+    costAccount: String(ctx.cash._id),
+    reason: 'Petrol was 300'
+  });
+  assert.equal(await expense(ctx), toPaisa(300));
+  assert.equal(await bal(ctx, ctx.cash), -toPaisa(300));
+  order = await load(ctx);
+  assert.equal(order.deliveryChargePaisa, toPaisa(300));
+});
+
+test('T8 refused for a courier order, a taken back order and a locked week', async () => {
+  const body = ctx => ({
+    deliveryCharge: 100,
+    costAccount: String(ctx.cash._id),
+    reason: 'Fix it'
+  });
+  const courier = await delivered();
+  await Order.updateOne({ _id: courier.id }, { $set: { selfDelivery: false } });
+  await assert.rejects(correct(courier, body(courier)), /delivered self delivery/);
+
+  const gone = await delivered();
+  await Order.updateOne({ _id: gone.id }, { $set: { status: 'voided' } });
+  await assert.rejects(correct(gone, body(gone)), /delivered self delivery/);
+
+  const locked = await delivered();
+  await PeriodLock.create({
+    business: locked.biz._id,
+    periodEnd: new Date(Date.now() + 86_400_000),
+    createdBy: userId
+  });
+  const was = await money(locked);
+  await assert.rejects(correct(locked, body(locked)), /locked/);
+  assert.deepEqual(await money(locked), was);
+});
+
+test('T9 a payment that fails after the trip cost leaves nothing behind', async () => {
+  const ctx = await delivered();
+  const was = await money(ctx);
+  selfDeliveryDeps.postRemittance = async () => {
+    throw new Error('boom');
+  };
+  await assert.rejects(
+    pay(ctx, { paymentStatus: 'paid', deliveryCharge: 300, costAccount: String(ctx.cash._id) }),
+    /boom/
+  );
+  assert.deepEqual(await money(ctx), was);
+  assert.equal((await load(ctx)).deliveryChargePaisa ?? null, null);
+});
+
+test('T10 unmarking paid reverses the payment and keeps the trip cost', async () => {
+  const ctx = await delivered();
+  await pay(ctx, { paymentStatus: 'paid', deliveryCharge: 300, costAccount: String(ctx.cash._id) });
+  await pay(ctx, { paymentStatus: 'unpaid' });
+  assert.equal(await owed(ctx), toPaisa(COD));
+  assert.equal(await expense(ctx), toPaisa(300));
+  assert.equal((await load(ctx)).deliveryChargePaisa, toPaisa(300));
+});

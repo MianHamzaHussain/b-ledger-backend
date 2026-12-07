@@ -218,7 +218,7 @@ export const computeRemittance = (codPaisa, deliveryChargePaisa, codTax = {}) =>
  * `deliveryChargeRupees` is accepted for signature compatibility; the amount is
  * derived from the order so the party's balance nets to zero either way.
  */
-export const postOrderRemittance = async (order, deliveryChargeRupees, userId) => {
+export const postOrderRemittance = async (order, deliveryChargeRupees, userId, options = {}) => {
   await ensureChart(order.business);
 
   const codPaisa = toPaisa(order.codAmount);
@@ -236,7 +236,7 @@ export const postOrderRemittance = async (order, deliveryChargeRupees, userId) =
       memo: `Payment received — order ${order.orderNumber}`,
       source: { kind: JOURNAL_SOURCES.ORDER, ref: String(order._id) },
       lines: [
-        { account: (await acc(CODES.CASH))._id, debitPaisa: owedPaisa },
+        { account: options.account || (await acc(CODES.CASH))._id, debitPaisa: owedPaisa },
         {
           account: (await acc(CODES.ACCOUNTS_RECEIVABLE))._id,
           party: order.customerParty || undefined,
