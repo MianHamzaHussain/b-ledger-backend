@@ -6,8 +6,8 @@ const pad = n => String(n).padStart(4, '0');
 
 /**
  * One-off: number the batches made before batch numbers existed, per business, oldest first, continuing after the highest
- * number already in use. Writes only a batch that still has no number, and raises the counter with `$max`, so a batch made
- * while this runs is never given a number twice. Delete this (and the script) in the next PR.
+ * number already in use. Raises the counter with `$max` before writing, and writes only a batch that still has no number, so a
+ * batch made while this runs is never given a number twice; if one slipped in between, running it again finishes the rest. Delete this (and the script) in the next PR.
  */
 export const numberBatches = async ({ apply = false } = {}) => {
   const businessIds = await ProductionBatch.distinct('business', {
@@ -24,17 +24,18 @@ export const numberBatches = async ({ apply = false } = {}) => {
     const first = highest + 1;
     const plan = todo.map(b => ({ _id: b._id, batchNumber: pad((highest += 1)) }));
     if (apply) {
+      // The counter goes up first, so a batch started while this runs takes a number after the ones written here.
+      await Counter.updateOne(
+        { _id: `batch:${businessId}` },
+        { $max: { seq: highest } },
+        { upsert: true }
+      );
       for (const p of plan) {
         await ProductionBatch.updateOne(
           { _id: p._id, batchNumber: { $exists: false } },
           { $set: { batchNumber: p.batchNumber } }
         );
       }
-      await Counter.updateOne(
-        { _id: `batch:${businessId}` },
-        { $max: { seq: highest } },
-        { upsert: true }
-      );
     }
     const business = await Business.findById(businessId).select('name').lean();
     out.push({
