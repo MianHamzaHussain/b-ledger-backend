@@ -10,6 +10,7 @@ import advancedResults from '../middlewares/advancedResults.js';
 import { validate } from '../middlewares/validate.js';
 import { batchTakeBackSchema } from '../schemas/production.js';
 import ProductionBatch from '../models/ProductionBatch.js';
+import { BATCH_LIST_SELECT, BATCH_LIST_POPULATE } from '../utils/batchList.js';
 import {
   getBatches,
   getBatch,
@@ -88,12 +89,7 @@ router
     can('production', 'read'),
     // Lean list: product (article + name), total units, total cost, status. The
     // per-variant lines come from the detail-by-id endpoint.
-    advancedResults(
-      ProductionBatch,
-      { path: 'product', select: 'name articleNumber' },
-      ['product'],
-      'product totalQuantity totalCostPaisa status closedAt createdAt sourceVariantLabel'
-    ),
+    advancedResults(ProductionBatch, BATCH_LIST_POPULATE, ['product'], BATCH_LIST_SELECT),
     getBatches
   )
   .post(can('production', 'create'), restrictBusinessToScope(), createBatch);

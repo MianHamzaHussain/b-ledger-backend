@@ -342,6 +342,11 @@ const swaggerDefinition = {
         required: ['business', 'product', 'variantId', 'quantity'],
         properties: {
           _id: { type: 'string' },
+          batchNumber: {
+            type: 'string',
+            example: '0012',
+            description: 'Per business, given at create'
+          },
           business: { type: 'string' },
           product: { type: 'string' },
           variantId: { type: 'string' },
