@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { getNextSequence } from '../utils/sequence.js';
 
 /**
  * A production/receipt batch: one product, several of its variants stocked at
@@ -158,6 +159,9 @@ const ProductionBatchSchema = new mongoose.Schema(
     sourceVariantId: { type: mongoose.Schema.ObjectId },
     sourceVariantLabel: { type: String },
 
+    /** Per business, given at create, never changed (Batch #0012). Old batches get one from `npm run number:batches`. */
+    batchNumber: { type: String, trim: true },
+
     status: { type: String, enum: ['open', 'closed', 'taken-back'], default: 'open' },
 
     // ── Denormalised for the lean list (kept in step in pre-save) ──────────
@@ -193,6 +197,20 @@ const ProductionBatchSchema = new mongoose.Schema(
 
 ProductionBatchSchema.index({ business: 1, status: 1 });
 ProductionBatchSchema.index({ business: 1, product: 1 });
+ProductionBatchSchema.index({ business: 1, createdAt: -1 });
+// Partial, not sparse: a batch made before numbers existed has none (backend CLAUDE §10.8, `clientRef`).
+ProductionBatchSchema.index(
+  { business: 1, batchNumber: 1 },
+  { unique: true, partialFilterExpression: { batchNumber: { $type: 'string' } } }
+);
+
+/** The number comes from an atomic sequence per business — never "count + 1", which two new batches could share. */
+ProductionBatchSchema.pre('save', async function () {
+  if (this.isNew && !this.batchNumber) {
+    const seq = await getNextSequence(`batch:${this.business}`);
+    this.batchNumber = String(seq).padStart(4, '0');
+  }
+});
 
 /** Keep the denormalised totals in step with the lines (cost = Σ cost lines). */
 ProductionBatchSchema.pre('save', function () {

@@ -13,6 +13,7 @@
     "start": "node --env-file=.env server.js",
     "seed": "node --env-file=.env seeder.js -i",
     "backfill:cities": "node --env-file=.env scripts/backfillCities.mjs",
+    "number:batches": "node --env-file=.env scripts/numberBatches.mjs",
     "backfill:reserved": "node --env-file=.env scripts/backfillReserved.mjs",
     "normalize:phones": "node --env-file=.env scripts/normalizeCustomerPhones.mjs",
     "migrate:integrations": "node --env-file=.env scripts/migrateIntegrations.mjs",
