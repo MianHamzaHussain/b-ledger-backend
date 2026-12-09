@@ -7,6 +7,7 @@ import {
   requirePermission
 } from '../middlewares/permissions.js';
 import advancedResults from '../middlewares/advancedResults.js';
+import { batchSearch } from '../middlewares/batchSearch.js';
 import { validate } from '../middlewares/validate.js';
 import { batchTakeBackSchema } from '../schemas/production.js';
 import ProductionBatch from '../models/ProductionBatch.js';
@@ -40,13 +41,14 @@ router.use(requirePermission('costs', 'read'));
  * @swagger
  * /production:
  *   get:
- *     summary: List production batches (lean — article, name, units, total cost)
+ *     summary: List production batches (lean — number, article, name, units, total cost)
  *     tags: [Production]
  *     security: [{ bearerAuth: [] }]
  *     parameters:
  *       - { in: query, name: business, schema: { type: string } }
  *       - { in: query, name: product, schema: { type: string } }
- *       - { in: query, name: status, schema: { type: string, enum: [open, closed] } }
+ *       - { in: query, name: status, schema: { type: string, enum: [open, closed, taken-back] } }
+ *       - { in: query, name: search, schema: { type: string, maxLength: 60 }, description: "The article's name or article number (any part, any case) or the batch number (12, #12 or 0012)" }
  *     responses:
  *       200: { description: List of batches }
  *   post:
@@ -89,7 +91,8 @@ router
     can('production', 'read'),
     // Lean list: product (article + name), total units, total cost, status. The
     // per-variant lines come from the detail-by-id endpoint.
-    advancedResults(ProductionBatch, BATCH_LIST_POPULATE, ['product'], BATCH_LIST_SELECT),
+    batchSearch,
+    advancedResults(ProductionBatch, BATCH_LIST_POPULATE, [], BATCH_LIST_SELECT),
     getBatches
   )
   .post(can('production', 'create'), restrictBusinessToScope(), createBatch);
