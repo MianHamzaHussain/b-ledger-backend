@@ -26,6 +26,7 @@ import mongoose from 'mongoose';
 import { createShutdown } from './utils/shutdown.js';
 import { reminderStatus, startBookingReminders } from './utils/bookingReminders.js';
 import { courierSyncStatus, startCourierSync } from './utils/courierSync.js';
+import { ensureCourierWallets } from './utils/moneyAccounts.js';
 import { confirmOneFromCourier } from './controllers/orderController.js';
 import { receiveAppWebhook } from './controllers/shopifyWebhookController.js';
 import ShopifyConnection from './models/ShopifyConnection.js';
@@ -42,6 +43,10 @@ await Role.syncIndexes().catch(err => logger.warn({ err: err.message }, 'role in
 await ShopifyConnection.syncIndexes().catch(err =>
   logger.warn({ err: err.message }, 'shopify connection indexes not synced')
 );
+// Every courier has a wallet. Make the ones that are missing now, so no business waits for the hourly pass.
+await ensureCourierWallets()
+  .then(made => made && logger.info({ made }, 'courier wallets made'))
+  .catch(err => logger.warn({ err: err.message }, 'courier wallets not made'));
 // The predefined Business Owner role: created once if it is missing, never overwritten.
 await ensureBusinessOwnerRole()
   .then(made => made && logger.info('created the Business Owner role'))

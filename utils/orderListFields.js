@@ -46,6 +46,7 @@ export const ORDER_LIST_FIELDS = [
   'courierBooking.codSettledAt',
   'courierBooking.billPrinted',
   'courierBooking.phase',
+  'comingBack',
   'courierBooking.needsAttention',
   // The newest courier step in its words, and when it happened — the line under the stage chip.
   'courierBooking.lastStep',

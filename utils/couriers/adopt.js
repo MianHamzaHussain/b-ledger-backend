@@ -214,7 +214,8 @@ export const adoptTypedParcels = async ({ business = null } = {}) => {
               },
               attemptsTracked: true
             },
-            $unset: { adoptTry: 1 },
+            // The courier's own stage takes over from a person's "coming back" mark.
+            $unset: { adoptTry: 1, comingBack: 1 },
             $push: {
               activity: {
                 kind: 'booking',

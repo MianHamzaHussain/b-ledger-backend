@@ -16,6 +16,7 @@ import { pakistanDay, parseBusinessDate } from './pakistanDay.js';
 import { tcsAccountKey } from './couriers/tcsAccount.js';
 import { JOURNAL_SOURCES, ORDER_STATUS, PAYMENT_STATUS } from './constants.js';
 import logger from './logger.js';
+import { elsewhereReason, invoiceCover, moneyMissingReason } from './couriers/settledBy.js';
 
 /**
  * A TCS "Payment Detail" statement added to the courier's wallet — the TCS twin of the PostEx receipt (utils/courierReceipts.js).
@@ -319,6 +320,9 @@ export const planTcsStatement = async ({
   const entries = entryIds.length ? await JournalEntry.find({ _id: { $in: entryIds } }).lean() : [];
   const entryMap = new Map(entries.map(e => [String(e._id), e]));
 
+  // Parcels a courier invoice already recorded are left to the invoice (couriers/settledBy.js).
+  const cover = await invoiceCover({ business, courier, orders });
+
   const ordersByTracking = new Map();
   for (const o of orders) {
     for (const t of trackingsOf(o)) {
@@ -349,6 +353,13 @@ export const planTcsStatement = async ({
       walletChangePaisa: 0
     };
     const wait = (extra, reason) => ({ ...base, ...extra, outcome: 'pending', reason });
+    // A courier invoice already recorded this part: nothing is posted for it here, and any difference is shown in words.
+    const elsewhere = (extra, inv, figurePaisa) => ({
+      ...base,
+      ...extra,
+      outcome: 'elsewhere',
+      reason: elsewhereReason(inv, 'TCS', 'TCS', figurePaisa)
+    });
 
     if (!part) return { ...base, outcome: 'nothing', reason: 'Nothing on this statement' };
     const key = `${row.tracking}|${part}`;
@@ -409,11 +420,17 @@ export const planTcsStatement = async ({
           JOURNAL_SOURCES.COURIER_PAYMENT
       );
       if (!apiPaid && (order.paymentStatus !== PAYMENT_STATUS.UNPAID || order.courierSettlement)) {
+        const inv = cover.of(order._id).cod;
+        if (inv) {
+          return inv.moneyMissing
+            ? wait(withOrder, moneyMissingReason(inv))
+            : elsewhere(withOrder, inv, codWallet);
+        }
         return wait(
           withOrder,
           order.courierBooking?.cprNumber
             ? `Already settled on PostEx receipt ${order.courierBooking.cprNumber}`
-            : 'Already recorded as paid by a courier invoice or another statement — undo that first, then add this statement again.'
+            : 'Already recorded as paid by another statement or receipt. Check it in Books, then add this statement again.'
         );
       }
       if (toPaisa(order.codAmount) !== row.codPaisa) {
@@ -526,6 +543,12 @@ export const planTcsStatement = async ({
         })
       });
     }
+    // A charge a courier invoice already billed is its record — never moved onto the wallet a second time.
+    const billed = cover.of(order._id)[returned ? 'return' : 'delivery'];
+    const chargeHad = order[returned ? 'returnChargePaisa' : 'deliveryChargePaisa'];
+    if (billed && chargeHad != null && !order.courierBooking?.walletChargeEntry) {
+      return elsewhere(withOrder, billed, charge);
+    }
     const posting = chargePartPosting({
       order,
       tracking: row.tracking,
@@ -611,14 +634,25 @@ export const planTcsStatement = async ({
     ),
     nothingCount: rows.filter(r => r.outcome === 'nothing').length,
     addedBeforeCount: rows.filter(r => r.before).length,
+    elsewhereCount: rows.filter(r => r.outcome === 'elsewhere').length,
+    elsewhereNetPaisa: sum(
+      r => r.netPaisa,
+      rows.filter(r => r.outcome === 'elsewhere')
+    ),
     // What taking TCS's extra 2 % tax means for the statement, so the screen can say it.
     extraWhPaisa: statement.totals.extraWhPaisa
   };
+  const warnings = [];
+  if (summary.elsewhereCount > 0 && summary.willAddCount > 0) {
+    warnings.push(
+      `${summary.elsewhereCount} part${summary.elsewhereCount === 1 ? ' was' : 's were'} recorded before by a courier invoice; the other ${summary.willAddCount} go into the wallet. If that invoice was this same payout, check those ${summary.willAddCount} before adding.`
+    );
+  }
   return {
     rows,
     summary,
     statementCharges: statementPart,
-    warnings: [],
+    warnings,
     existing,
     reportingDate,
     accountKey,
@@ -893,7 +927,9 @@ export const presentTcsPlan = (plan, statement, entry = null) => ({
     pendingCount: plan.summary.pendingCount,
     ignoredCount: plan.summary.ignoredCount,
     nothingCount: plan.summary.nothingCount,
-    addedBeforeCount: plan.summary.addedBeforeCount
+    addedBeforeCount: plan.summary.addedBeforeCount,
+    elsewhereCount: plan.summary.elsewhereCount,
+    elsewhereNet: fromPaisa(plan.summary.elsewhereNetPaisa)
   },
   statementCharges: {
     state: plan.statementCharges.state,

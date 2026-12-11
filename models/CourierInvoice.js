@@ -22,6 +22,20 @@ const CourierInvoiceSchema = new mongoose.Schema(
     /** What actually arrived, and what the ticked items said should (paisa). */
     receivedPaisa: { type: Number, default: 0 },
     expectedPaisa: { type: Number, default: 0 },
+    /**
+     * Money that arrived for this invoice after it was entered ("Money arrived"): one row per entry, each added to
+     * `receivedPaisa`. `clientRef` makes a repeated tap a no-op.
+     */
+    moneyEntries: [
+      {
+        _id: false,
+        entry: { type: mongoose.Schema.ObjectId, ref: 'JournalEntry', required: true },
+        amountPaisa: { type: Number, required: true },
+        account: { type: mongoose.Schema.ObjectId, ref: 'Account' },
+        clientRef: { type: String, trim: true, maxlength: 80 },
+        at: { type: Date, default: Date.now }
+      }
+    ],
     codOrders: [{ type: mongoose.Schema.ObjectId, ref: 'Order' }],
     charges: [
       {

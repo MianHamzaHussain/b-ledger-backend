@@ -8,9 +8,16 @@
  */
 const MOBILE = /^03\d{9}$/;
 
+// Urdu (۰–۹) and Arabic-Indic (٠–٩) digits are what a phone's Urdu keyboard types; `\D` only knows 0–9, so every one of
+// them would be dropped and the number lost. They are the same digits, so they are turned into 0–9 first.
+const toAsciiDigits = text =>
+  text
+    .replace(/[\u06F0-\u06F9]/g, ch => String(ch.charCodeAt(0) - 0x06f0))
+    .replace(/[\u0660-\u0669]/g, ch => String(ch.charCodeAt(0) - 0x0660));
+
 export const normalizePhone = input => {
   if (typeof input !== 'string') return input;
-  let digits = input.replace(/\D/g, '');
+  let digits = toAsciiDigits(input).replace(/\D/g, '');
   if (digits.startsWith('0092')) digits = `0${digits.slice(4)}`;
   else if (digits.startsWith('92') && digits.length === 12) digits = `0${digits.slice(2)}`;
   else if (digits.length === 10 && digits.startsWith('3')) digits = `0${digits}`;

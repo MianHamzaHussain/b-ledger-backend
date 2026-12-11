@@ -139,6 +139,16 @@ export const NORMAL_BALANCE = {
 };
 
 /**
+ * Which courier's paper a courier party is for. PostEx and TCS have receipts / statements we can read; `other` is a
+ * courier whose money is recorded by hand (a courier invoice). Set when it is connected, or chosen when it is added.
+ */
+export const COURIER_SERVICES = {
+  POSTEX: 'postex',
+  TCS: 'tcs',
+  OTHER: 'other'
+};
+
+/**
  * Kinds of party (subsidiary ledger). Every running-account contact is a party,
  * so all balances — who we owe and who owes us — live in one place.
  */
@@ -181,6 +191,8 @@ export const JOURNAL_SOURCES = {
   CUSTOM_COST: 'custom-cost',
   // A courier's invoice: the COD it paid and the charges it billed, by parcel.
   COURIER_INVOICE: 'courier-invoice',
+  // Money that arrived for an invoice, recorded after the invoice itself (an old invoice that never said where it went).
+  COURIER_INVOICE_MONEY: 'courier-invoice-money',
   // A PostEx receipt (CPR) added to the courier's wallet: what PostEx actually paid and charged, by parcel.
   COURIER_RECEIPT: 'courier-receipt',
   // TCS's own payment figures recorded by themselves (utils/tcsPayouts.js) — kept apart from the paper statement.
@@ -281,5 +293,7 @@ export const ACCESS_KINDS = [
   'customer-export',
   'airway-bill',
   'airway-bills',
-  'parcel-preview'
+  'parcel-preview',
+  // A courier wallet's parcel list: each row names the customer.
+  'courier-wallet'
 ];

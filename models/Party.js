@@ -1,5 +1,5 @@
 import mongoose from 'mongoose';
-import { PARTY_TYPES } from '../utils/constants.js';
+import { COURIER_SERVICES, PARTY_TYPES } from '../utils/constants.js';
 
 /**
  * A person or company the business has a running account with — a supplier or
@@ -30,6 +30,8 @@ const PartySchema = new mongoose.Schema(
       required: [true, 'Please choose a party type']
     },
     phone: { type: String, trim: true },
+    /** Courier only: whose receipts and statements this courier's wallet takes (postex · tcs · other). */
+    courierService: { type: String, enum: Object.values(COURIER_SERVICES) },
     /** Merchant/account id with the party — mainly a courier account number. */
     accountId: {
       type: String,

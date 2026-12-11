@@ -1,18 +1,26 @@
 import express from 'express';
 import { protect } from '../middlewares/auth.js';
-import { can, loadScoped, restrictBusinessToScope } from '../middlewares/permissions.js';
+import { can, canAny, loadScoped, restrictBusinessToScope } from '../middlewares/permissions.js';
 import advancedResults from '../middlewares/advancedResults.js';
-import { validate } from '../middlewares/validate.js';
+import { validate, validateQuery } from '../middlewares/validate.js';
 import Party from '../models/Party.js';
 import {
   partyCreateSchema,
   partyUpdateSchema,
+  courierServiceSchema,
+  courierInvoicesQuerySchema,
+  invoiceMoneySchema,
   partyTransactionSchema,
   partyOpeningSchema,
   courierInvoiceSchema,
   courierConnectionSchema
 } from '../schemas/parties.js';
-import { getCourierItems, createCourierInvoice } from '../controllers/courierInvoiceController.js';
+import {
+  getCourierItems,
+  createCourierInvoice,
+  getCourierInvoices,
+  addInvoiceMoney
+} from '../controllers/courierInvoiceController.js';
 import { lookupParties } from '../controllers/partyLookupController.js';
 import {
   getConnection,
@@ -25,6 +33,7 @@ import {
   getParty,
   createParty,
   updateParty,
+  setCourierService,
   deleteParty,
   getPartyStatement,
   getPartySummary,
@@ -221,6 +230,38 @@ router.get('/:id/statement', can('parties', 'read'), loadScoped(Party), getParty
 
 /**
  * @swagger
+ * /parties/{id}/courier-service:
+ *   put:
+ *     summary: Say whose receipts and statements a hand-tracked courier's wallet takes
+ *     tags: [Parties]
+ *     security: [{ bearerAuth: [] }]
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [courierService]
+ *             properties:
+ *               courierService: { type: string, enum: [postex, tcs, other] }
+ *     responses:
+ *       200: { description: The courier }
+ *       400: { description: Not a courier, or it is connected (its connection decides) }
+ *       404: { description: Not found, or outside your businesses }
+ */
+router.put(
+  '/:id/courier-service',
+  canAny([
+    ['parties', 'update'],
+    ['integrations', 'update']
+  ]),
+  loadScoped(Party),
+  validate(courierServiceSchema),
+  setCourierService
+);
+
+/**
+ * @swagger
  * /parties/{id}/connection:
  *   get:
  *     summary: A courier's connection to its service (couriers permission; never returns the key)
@@ -324,6 +365,70 @@ router.post(
   loadScoped(Party),
   validate(courierInvoiceSchema),
   createCourierInvoice
+);
+
+/**
+ * @swagger
+ * /parties/{id}/courier-invoices:
+ *   get:
+ *     summary: A courier's past invoices, newest first, with where each one's money went
+ *     description: >
+ *       Each row says what the invoice expected, what arrived and in which accounts, and `moneyMissing` when its COD parcels
+ *       were marked paid but the money was never recorded (more than Rs 1 short).
+ *     tags: [Finance]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: path, name: id, required: true, schema: { type: string } }
+ *       - { in: query, name: page, schema: { type: integer } }
+ *       - { in: query, name: limit, schema: { type: integer, maximum: 50 } }
+ *     responses:
+ *       200: { description: A page of invoices }
+ *       404: { description: Not found, or outside your businesses }
+ * /parties/{id}/courier-invoices/{invoiceId}/money:
+ *   post:
+ *     summary: Money arrived for an invoice that never said where it went
+ *     description: >
+ *       Posts Dr the chosen account (a bank, cash or this courier's own wallet) / Cr the courier's account, and adds it to the
+ *       invoice's received figure. `clientRef` makes a repeated tap answer 200 with the first record. Refused above what the
+ *       invoice says unless `allowOver`, and in a locked week.
+ *     tags: [Finance]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: path, name: id, required: true, schema: { type: string } }
+ *       - { in: path, name: invoiceId, required: true, schema: { type: string } }
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [amount, account, clientRef]
+ *             properties:
+ *               amount: { type: number, description: Rupees }
+ *               account: { type: string }
+ *               date: { type: string }
+ *               clientRef: { type: string }
+ *               allowOver: { type: boolean }
+ *     responses:
+ *       201: { description: Recorded }
+ *       200: { description: The same tap sent again — nothing new was recorded }
+ *       400: { description: Over the invoice, a locked week, or an account that is not allowed }
+ *       404: { description: Not found, or outside your businesses }
+ *       409: { description: The invoice changed meanwhile }
+ */
+router.get(
+  '/:id/courier-invoices',
+  can('journal', 'read'),
+  loadScoped(Party),
+  validateQuery(courierInvoicesQuerySchema),
+  getCourierInvoices
+);
+router.post(
+  '/:id/courier-invoices/:invoiceId/money',
+  can('journal', 'create'),
+  loadScoped(Party),
+  validate(invoiceMoneySchema),
+  addInvoiceMoney
 );
 
 /**

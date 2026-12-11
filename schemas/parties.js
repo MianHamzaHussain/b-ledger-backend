@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { PARTY_TYPES } from '../utils/constants.js';
+import { COURIER_SERVICES, PARTY_TYPES } from '../utils/constants.js';
 
 const id = z.string().min(1, 'Required');
 
@@ -10,11 +10,20 @@ export const partyCreateSchema = z.object({
   type: z.enum(Object.values(PARTY_TYPES)),
   phone: z.string().trim().optional(),
   note: z.string().trim().optional(),
-  isActive: z.boolean().optional()
+  isActive: z.boolean().optional(),
+  // Courier only: whose receipts and statements its wallet takes. Ignored for any other type.
+  courierService: z.enum(Object.values(COURIER_SERVICES)).optional()
   // accountId is derived server-side for couriers — never accepted from the body.
 });
 
-export const partyUpdateSchema = partyCreateSchema.partial();
+// A courier's service is changed on its own route (it is also allowed with Integrations access), not here.
+export const partyUpdateSchema = partyCreateSchema.omit({ courierService: true }).partial();
+
+export const courierServiceSchema = z.object({
+  courierService: z.enum(Object.values(COURIER_SERVICES), {
+    error: 'Choose PostEx, TCS or Other'
+  })
+});
 
 /** A courier's connection to its service. The key only goes in — see the controller. */
 export const courierConnectionSchema = z.object({
@@ -120,4 +129,21 @@ export const courierInvoiceSchema = z.object({
     )
     .default([]),
   memo: z.string().trim().max(200).optional()
+});
+
+/** Past invoices of a courier, a page at a time. */
+export const courierInvoicesQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(50).default(20)
+});
+
+/** Money that arrived for an invoice entered without it. `clientRef` makes a repeated tap a no-op. */
+export const invoiceMoneySchema = z.object({
+  amount: z.coerce.number({ error: 'Enter how much arrived' }).positive('Enter how much arrived'),
+  /** A money account (bank, cash or the courier's own wallet). */
+  account: z.string().min(1, 'Choose where it arrived'),
+  date: z.union([z.string(), z.date()]).optional(),
+  clientRef: z.string().trim().min(8).max(80),
+  /** The person confirms an amount above what the invoice says. */
+  allowOver: z.boolean().optional()
 });

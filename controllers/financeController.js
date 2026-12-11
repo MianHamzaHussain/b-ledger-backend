@@ -3,6 +3,7 @@ import Account from '../models/Account.js';
 import JournalEntry from '../models/JournalEntry.js';
 import PeriodLock from '../models/PeriodLock.js';
 import Party from '../models/Party.js';
+import CourierInvoice from '../models/CourierInvoice.js';
 import Partner from '../models/Partner.js';
 import asyncHandler from '../middlewares/asyncHandler.js';
 import ErrorResponse from '../utils/errorResponse.js';
@@ -19,7 +20,8 @@ import { resolveMoney } from '../utils/moneyAccounts.js';
 import { cashbook, cashbookPage, moneySummary } from '../utils/cashbook.js';
 import { courierWalletParcels, courierWalletSummary } from '../utils/courierWalletStatement.js';
 import { inScope } from '../utils/scope.js';
-import { undoCourierInvoice } from '../utils/courierInvoice.js';
+import { undoCourierInvoice, undoCourierInvoiceMoney } from '../utils/courierInvoice.js';
+import { courierServiceOf } from '../utils/couriers/service.js';
 import {
   importReceipt,
   listReceipts,
@@ -794,6 +796,15 @@ export const reverseJournalEntry = asyncHandler(async (req, res, next) => {
   const guarded = await assetEntryGuard(entry);
   if (guarded.refuse) return next(new ErrorResponse(guarded.refuse, 400));
 
+  // An invoice's own entry can not be reversed while money recorded for it stands: its parcels would reopen while the
+  // money stays counted. Reverse that money first.
+  if (entry.source?.kind === JOURNAL_SOURCES.COURIER_INVOICE) {
+    const inv = await CourierInvoice.findOne({ entry: entry._id }).select('moneyEntries').lean();
+    if (inv?.moneyEntries?.length) {
+      return next(new ErrorResponse('Reverse the money recorded for this invoice first.', 400));
+    }
+  }
+
   const reversal = await reverseEntry(entry._id, {
     userId: req.user.id,
     memo: req.body.memo
@@ -802,6 +813,10 @@ export const reverseJournalEntry = asyncHandler(async (req, res, next) => {
   // Undoing a courier invoice reopens its CODs and the charges it billed.
   if (entry.source?.kind === JOURNAL_SOURCES.COURIER_INVOICE) {
     await undoCourierInvoice(entry._id);
+  }
+  // Undoing money recorded for an invoice takes it off the invoice; the parcels stay paid, as the invoice said.
+  if (entry.source?.kind === JOURNAL_SOURCES.COURIER_INVOICE_MONEY) {
+    await undoCourierInvoiceMoney(entry._id);
   }
   // Undoing a PostEx receipt's entry puts its parcels back as they were, waiting for the receipt again.
   if (entry.source?.kind === JOURNAL_SOURCES.COURIER_RECEIPT) {
@@ -853,12 +868,24 @@ export const getCourierWallet = asyncHandler(async (req, res, next) => {
     data: {
       wallet: { _id: wallet._id, name: wallet.name, courier: wallet.courier },
       // Whose paper this wallet takes (PostEx's receipt or TCS's statement), so the page names its button right.
-      provider: courier ? providerOfCourier(courier) : null,
+      provider: courier ? courierServiceOf(courier) : null,
       inWallet: fromPaisa(out.walletPaisa),
       owed: fromPaisa(out.owedPaisa),
       charges: fromPaisa(out.pendingChargesPaisa),
+      // Charges the courier has not billed yet — "about", from its own figure or this courier's usual one.
+      expectedCharges: fromPaisa(out.expectedChargesPaisa),
+      expectedChargesCount: out.expectedChargesCount,
+      expectedUnknownCount: out.expectedUnknownCount,
       willGet: fromPaisa(out.willGetPaisa),
+      willGetIsAbout: out.willGetIsAbout,
+      returning: { count: out.returning.count, about: fromPaisa(out.returning.aboutPaisa) },
       feeUnknown: out.feeUnknown,
+      feeUnknownAmount: fromPaisa(out.feeUnknownPaisa),
+      khata: {
+        owes: fromPaisa(out.khata.khataPaisa),
+        parcels: fromPaisa(out.khata.parcelsPaisa),
+        notOnParcels: fromPaisa(out.khata.notOnParcelsPaisa)
+      },
       awaitingReceipt: out.awaitingReceipt,
       counts: out.counts
     }
@@ -1006,6 +1033,7 @@ export const getMoneySummary = asyncHandler(async (req, res, next) => {
       cash: fromPaisa(s.cashPaisa),
       bank: fromPaisa(s.bankPaisa),
       wallet: fromPaisa(s.walletPaisa),
+      courierHeld: fromPaisa(s.courierHeldPaisa),
       receivable: fromPaisa(s.receivablePaisa),
       payable: fromPaisa(s.payablePaisa),
       partnersHolding: fromPaisa(s.partnersHoldingPaisa),
@@ -1023,14 +1051,6 @@ const courierOf = async (req, next) => {
   return party;
 };
 
-/** Which courier's paper a courier party is for, by its connection or (tracked by hand) its name — or null when unknown. */
-const providerOfCourier = party => {
-  if (party.integration?.provider) return party.integration.provider;
-  if (/tcs/i.test(party.name || '')) return 'tcs';
-  if (/post\s*ex/i.test(party.name || '')) return 'postex';
-  return null;
-};
-
 /**
  * The PDF in the request body, read and checked — or an error saying what is wrong with it. A TCS statement or a PostEx
  * receipt is told apart by its own title, and one that does not belong to this courier is refused.
@@ -1046,7 +1066,15 @@ const fileOf = async (req, courier, next) => {
     return next(new ErrorResponse('This file could not be read as a PDF', 400));
   }
   const isTcs = isTcsStatement(items);
-  const forCourier = providerOfCourier(courier);
+  const forCourier = courierServiceOf(courier);
+  if (forCourier === 'other') {
+    return next(
+      new ErrorResponse(
+        "Receipts and statements are only read for PostEx and TCS. Record this courier's money with a courier invoice.",
+        400
+      )
+    );
+  }
   if (isTcs && forCourier === 'postex') {
     return next(new ErrorResponse("This is a TCS statement — open TCS's wallet to add it.", 400));
   }
@@ -1083,7 +1111,12 @@ export const previewCourierReceipt = asyncHandler(async (req, res, next) => {
     return res.status(200).json({ success: true, data: presentTcsPlan(plan, file.statement) });
   }
   const { receipt } = file;
-  const plan = await previewReceipt({ business: req.query.business, courier, receipt });
+  const plan = await previewReceipt({
+    business: req.query.business,
+    courier,
+    receipt,
+    choices: req.query.misc
+  });
   res.status(200).json({ success: true, data: presentPlan(plan, receipt) });
 });
 
@@ -1105,8 +1138,11 @@ export const addCourierReceipt = asyncHandler(async (req, res, next) => {
       statementCharges: req.query.statementCharges,
       userId: req.user.id
     });
+    // Everything on the statement was already recorded by a courier invoice: nothing was added, which is not an error.
+    const nothingAdded =
+      !plan.entry && plan.summary.elsewhereCount > 0 && plan.summary.willAddCount === 0;
     return res
-      .status(201)
+      .status(nothingAdded ? 200 : 201)
       .json({ success: true, data: presentTcsPlan(plan, file.statement, plan.entry) });
   }
   const { receipt } = file;
@@ -1114,9 +1150,15 @@ export const addCourierReceipt = asyncHandler(async (req, res, next) => {
     business: req.query.business,
     courier,
     receipt,
-    userId: req.user.id
+    userId: req.user.id,
+    choices: req.query.misc
   });
-  res.status(201).json({ success: true, data: presentPlan(plan, receipt, plan.entry) });
+  // Everything on the receipt was already recorded by a courier invoice: nothing was added, which is not an error.
+  const nothingAdded =
+    !plan.entry && plan.summary.elsewhereCount > 0 && plan.summary.willAddCount === 0;
+  res
+    .status(nothingAdded ? 200 : 201)
+    .json({ success: true, data: presentPlan(plan, receipt, plan.entry) });
 });
 
 /**

@@ -2,6 +2,7 @@ import Account from '../models/Account.js';
 import Category from '../models/Category.js';
 import CourierInvoice from '../models/CourierInvoice.js';
 import JournalEntry from '../models/JournalEntry.js';
+import Material from '../models/Material.js';
 import Order from '../models/Order.js';
 import Party from '../models/Party.js';
 import Product from '../models/Product.js';
@@ -34,6 +35,7 @@ export const gettingStarted = async business => {
     khataPeople,
     openingAccount,
     khataEntry,
+    materials,
     products,
     production,
     order,
@@ -59,6 +61,9 @@ export const gettingStarted = async business => {
         'lines.party': { $exists: true }
       })
     ),
+    // Raw material comes before the article it is made into. A shop that buys ready-made goods never adds any, so an
+    // existing article ticks this too — it is not nagged about a step it skipped on purpose.
+    has(Material.exists({ business })),
     has(Product.exists({ business })),
     has(ProductionBatch.exists({ business })),
     has(Order.exists({ business })),
@@ -80,6 +85,7 @@ export const gettingStarted = async business => {
     khataPeople,
     opening,
     khataEntry,
+    materials: materials || products,
     products,
     production,
     order,

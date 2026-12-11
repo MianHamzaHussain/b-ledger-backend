@@ -412,6 +412,16 @@ export const orderAttemptSchema = z.object({
   note: z.string().trim().max(200, 'Keep the note under 200 characters').optional()
 });
 
+/** A person marks a hand-tracked parcel as coming back. The note is optional ("customer refused", "rider said"). */
+export const orderComingBackSchema = z.object({
+  note: z
+    .string()
+    .trim()
+    .max(200, 'Keep the note under 200 characters')
+    .optional()
+    .transform(v => v || undefined)
+});
+
 export const orderTrackingSchema = z.object({
   trackingId: z.string().optional()
 });

@@ -7,6 +7,7 @@ import { accountByCode, ensureChart, CODES } from './chartOfAccounts.js';
 import { adapterFor } from './couriers/index.js';
 import { openDateFor, postEntry } from './ledger.js';
 import { courierWalletFor } from './moneyAccounts.js';
+import { SETTLED_BY } from './couriers/settledBy.js';
 import { notify } from './notify.js';
 import { toPaisa, fromPaisa } from './money.js';
 import { pakistanDay } from './pakistanDay.js';
@@ -43,12 +44,6 @@ const CLAIM_MS = 10 * 60 * 1000;
 // TCS's API remembers a parcel for about this long; older ones are the statement's job.
 const REACH_DAYS = 35;
 const DELIVERED_ONCE = [ORDER_STATUS.DELIVERED, ORDER_STATUS.EXCHANGED, ORDER_STATUS.REFUNDED];
-// A charge set by one of these was already paid in cash or on a paper — never moved onto the wallet again.
-const SETTLED_BY = new Set([
-  JOURNAL_SOURCES.COURIER_INVOICE,
-  JOURNAL_SOURCES.COURIER_RECEIPT,
-  JOURNAL_SOURCES.COURIER_PAYMENT
-]);
 
 /** Tests replace this to fail half-way and prove nothing is left behind. */
 export const tcsPayoutDeps = { afterEntries: async () => {} };

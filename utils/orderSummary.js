@@ -29,6 +29,7 @@ export const orderSummary = async (business, now = new Date()) => {
     needsAttention,
     citiesOpen,
     grouped,
+    returning,
     phases
   ] = await Promise.all([
     Order.countDocuments({ ...scope, createdAt: today }),
@@ -56,6 +57,11 @@ export const orderSummary = async (business, now = new Date()) => {
     }),
     Order.aggregate([{ $match: scope }, { $group: { _id: '$status', count: { $sum: 1 } } }]),
     // Where the parcels that are out with a courier are, by stage — the tiles and the stage filter read this.
+    Order.countDocuments({
+      ...scope,
+      status: 'dispatched',
+      $or: [{ 'courierBooking.phase': 'returning' }, { 'comingBack.at': { $exists: true } }]
+    }),
     Order.aggregate([
       { $match: { ...scope, status: 'dispatched', 'courierBooking.phase': { $exists: true } } },
       { $group: { _id: '$courierBooking.phase', count: { $sum: 1 } } }
@@ -73,7 +79,8 @@ export const orderSummary = async (business, now = new Date()) => {
     needsAttention,
     citiesOpen,
     byPhase,
-    returning: byPhase.returning ?? 0,
+    // The courier says it is coming back, or a person marked a hand-tracked parcel — counted once each.
+    returning,
     onRoute: byPhase['on-route'] ?? 0,
     created: byStatus.created ?? 0,
     pending: byStatus.pending ?? 0,

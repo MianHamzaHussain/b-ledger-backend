@@ -166,6 +166,55 @@ const base = createCrudHandlers({
 export const getOrders = base.getAll;
 
 /**
+ * A parcel can only be marked by a person when nobody else is following it: a connected parcel's stage comes from the courier,
+ * and an order that is not out with a courier has nothing to come back from.
+ */
+const comingBackProblem = order => {
+  if (order.status !== ORDER_STATUS.DISPATCHED) {
+    return 'Only a dispatched parcel can be marked as coming back';
+  }
+  if (order.courierBooking?.trackingNumber) {
+    return 'This parcel is followed through its courier, whose own stage says where it is — there is nothing to mark';
+  }
+  return null;
+};
+
+/**
+ * @desc   Mark a hand-tracked, dispatched parcel as coming back. Nothing moves: no stock, no money, no status — it only says where
+ *         the parcel is, and shows under Returning like a connected parcel the courier says is coming back.
+ * @route  POST /api/v1/orders/:id/coming-back  (orders:update — scoped)
+ */
+export const markComingBack = asyncHandler(async (req, res, next) => {
+  const order = req.resource;
+  const problem = comingBackProblem(order);
+  if (problem) return next(new ErrorResponse(problem, 400));
+  if (order.comingBack?.at)
+    return next(new ErrorResponse('This parcel is already marked as coming back', 400));
+
+  order.comingBack = { at: new Date(), by: req.user.id, note: req.body.note };
+  logActivity(order, req.user, {
+    kind: 'courier',
+    text: req.body.note ? `Marked as coming back: ${req.body.note}` : 'Marked as coming back'
+  });
+  await order.save();
+  res.status(200).json({ success: true, data: { comingBack: order.comingBack } });
+});
+
+/**
+ * @desc   Take the "coming back" mark off (it was delivered after all, or marked by mistake).
+ * @route  DELETE /api/v1/orders/:id/coming-back  (orders:update — scoped)
+ */
+export const clearComingBack = asyncHandler(async (req, res, next) => {
+  const order = req.resource;
+  if (!order.comingBack?.at)
+    return next(new ErrorResponse('This parcel is not marked as coming back', 400));
+  order.comingBack = undefined;
+  logActivity(order, req.user, { kind: 'courier', text: 'No longer marked as coming back' });
+  await order.save();
+  res.status(200).json({ success: true, data: {} });
+});
+
+/**
  * @desc   The orders just before and after this one in the Orders list as the person has it filtered.
  *         The list's own filter (`buildListFilter`) plus a cursor on the sort key (`createdAt`, `_id`),
  *         so it works past page 25, after a reload, and when this order no longer matches the filter.

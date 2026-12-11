@@ -89,7 +89,7 @@ test("a wrong key adds nothing: no party, no wallet, and the courier's own words
   assert.equal(await Account.countDocuments({ business: biz._id, courier: { $exists: true } }), 0);
 });
 
-test('a courier tracked by hand is just a khata party: no key, no wallet, nothing to test', async () => {
+test('a courier tracked by hand is a khata party with its own wallet: no key, nothing to test', async () => {
   const { calls } = fakePostex({});
   const biz = await makeBusiness({ name: 'Manual Courier Shop' });
   const out = await runHandler(addCourier, {
@@ -98,7 +98,7 @@ test('a courier tracked by hand is just a khata party: no key, no wallet, nothin
   });
 
   assert.equal(out.body.data.courier.connection.provider, null);
-  assert.equal(out.body.data.walletMade, false);
+  assert.equal(out.body.data.walletMade, true);
   assert.equal(calls.length, 0, "the courier's service is never called");
 });
 

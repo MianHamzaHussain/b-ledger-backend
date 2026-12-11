@@ -14,6 +14,8 @@ export const courierCreateSchema = z
     name: z.string().trim().min(1, 'Please add a name').max(100),
     phone: z.string().trim().max(30).optional(),
     note: z.string().trim().max(200).optional(),
+    /** A courier tracked by hand: whose receipts its wallet takes. A connected one takes it from its connection. */
+    courierService: z.enum(['postex', 'tcs', 'other']).optional(),
     ...courierConnectionSchema.pick({
       provider: true,
       token: true,
