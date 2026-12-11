@@ -545,8 +545,9 @@ because TCS bills a parcel's charge one week and pays its COD the next.
   when the invoice expects money (400 "This invoice pays Rs X for N parcels. Enter what <courier> paid out."): that left parcels
   Paid with no money behind them and the Khata counting what was already paid. A charges-only week may bring nothing.
 - **Past invoices and "Money arrived"** (Round 26, `listCourierInvoices`, `recordInvoiceMoney`). `GET /parties/:id/courier-invoices`
-  (`journal:read`) lists them newest first with where each one's money went and `moneyMissing` (COD parcels marked paid, more than
-  Rs 1 short). `POST /parties/:id/courier-invoices/:invoiceId/money` (`journal:create`) records money that arrived for one: Dr the
+  (`journal:read`) lists them newest first with where each one's money went and `moneyMissing` (COD parcels marked paid with NO money
+  recorded — an old invoice) or `short` (less arrived than it says; a short payment stays on the Khata and the invoice is still
+  the record, so a later receipt shows its parcels as `elsewhere` and only `moneyMissing` makes a paper wait). `POST /parties/:id/courier-invoices/:invoiceId/money` (`journal:create`) records money that arrived for one: Dr the
   chosen account (a bank, cash, or THIS courier's wallet) / Cr COD receivable [courier], source **`courier-invoice-money`** (its own
   kind, in `BOOKS_REVERSIBLE`: reversing it only takes the money off the invoice, never reopens the parcels). Once only per
   `clientRef`; refused above the invoice's total unless `allowOver`; dated a Pakistan day; a locked week refuses. It sets
