@@ -1415,7 +1415,8 @@ delivered · cancelled · unknown`. **PostEx is read code first, words second**,
   to delivery charges), `topup` (paid earlier by the retired hourly job: only net − what it put on the wallet), `charge` (returned
   or no-COD parcel with no charge set), `moveCharge` (charge already set and owed on the receivable: moved onto the wallet, the
   difference to return/delivery charges), `chargeDiff` (already on the wallet). A parcel **not in B Ledger is ignored** (listed
-  with its net, never posted). One B Ledger disagrees with (not delivered/returned yet, already settled by a manual courier
+  with its net, never posted). A **taken-back (voided) order is never matched** — it never happened, so the order entered
+  again in its place is the parcel (PostEx receipts and TCS statements alike). One B Ledger disagrees with (not delivered/returned yet, already settled by a manual courier
   invoice into the bank, on another receipt, two orders on one tracking number) is **pending** with the reason in words; fix it
   and add the same receipt again. One `COURIER_RECEIPT` journal entry dated the receipt's own day; each parcel is tagged
   `courierBooking.cprNumber` (claimed atomically before posting, with a lock on the receipt, so two taps cannot double-post) and

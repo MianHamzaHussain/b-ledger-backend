@@ -8,6 +8,7 @@ import {
   makeBusiness,
   makeParty,
   makeProduct,
+  oid,
   runHandler,
   userId
 } from './helpers/db.js';
@@ -636,4 +637,21 @@ test('W1 the wallet tags a parcel recorded from TCS’s figures, and shows the s
   const settled = after.rows.find(r => r.kind === 'paid');
   assert.equal(settled.fromTcs, false);
   assert.equal(settled.receipt, statement.invoiceNumber);
+});
+
+test('S3d a TCS statement ignores a taken-back order and matches the order entered again', async () => {
+  const ctx = await setup();
+  const cn = rowOf('756');
+  const { id } = await place(ctx, 600000, { cn });
+  const doc = (await Order.findById(id)).toObject();
+  delete doc.clientRef;
+  await Order.collection.insertOne({ ...doc, _id: oid(), orderNumber: '9998', status: 'voided' });
+  const plan = await previewTcsStatement({
+    business: ctx.biz._id,
+    courier: await Party.findById(ctx.courier._id),
+    statement
+  });
+  const cod = plan.rows.find(r => r.tracking === cn && r.part === 'cod');
+  assert.notEqual(cod.outcome, 'pending', cod.reason);
+  assert.equal(String(cod.order), String(id));
 });

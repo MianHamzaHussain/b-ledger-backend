@@ -117,6 +117,7 @@ const planMiscellaneous = async ({
     ? await Order.find({
         business,
         courier: courier._id,
+        status: { $ne: ORDER_STATUS.VOIDED },
         $or: [{ 'courierBooking.trackingNumber': { $in: cns } }, { trackingId: { $in: cns } }]
       })
         .select('orderNumber status courierBooking.trackingNumber trackingId')
@@ -167,6 +168,8 @@ export const planReceipt = async ({ business, courier, receipt, wallet = null, c
     Order.find({
       business,
       courier: courier._id,
+      // A taken-back order never happened, so it is not the parcel on the receipt (the order entered again is).
+      status: { $ne: ORDER_STATUS.VOIDED },
       $or: [
         { 'courierBooking.trackingNumber': { $in: trackings } },
         { trackingId: { $in: trackings } }
