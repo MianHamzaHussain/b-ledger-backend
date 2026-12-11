@@ -38,8 +38,13 @@ const DETAIL_POPULATE = [
   { path: 'lines.costLines.party', select: 'name' },
   // Which account paid each cost — shown by name on the batch.
   { path: 'lines.costLines.moneyAccount', select: 'name' },
-  // Lean: just the name and unit, not the material's derived unit cost.
-  { path: 'lines.costLines.material', select: 'name unit', options: { lean: true } },
+  // Lean. Stock and value come with it so a draft's cost estimate needs no list of every material; every production
+  // route already needs `costs:read`, so the value only ever reaches someone who may see costs.
+  {
+    path: 'lines.costLines.material',
+    select: 'name unit stock valuePaisa',
+    options: { lean: true }
+  },
   // Who corrected or took the batch back — shown by name.
   { path: 'corrections.by', select: 'name' },
   { path: 'takenBack.by', select: 'name' }

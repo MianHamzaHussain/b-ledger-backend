@@ -22,7 +22,12 @@ import {
   adjustMaterial,
   undoMaterialMove
 } from '../controllers/materialController.js';
-import { createBatch, closeBatch, updateBatch } from '../controllers/productionController.js';
+import {
+  createBatch,
+  closeBatch,
+  getBatch,
+  updateBatch
+} from '../controllers/productionController.js';
 import { createOrder, addCustomCost, deleteCustomCost } from '../controllers/orderController.js';
 import { recordExpense } from '../controllers/financeController.js';
 import { recordPartyTransaction } from '../controllers/partyController.js';
@@ -475,4 +480,19 @@ test('the list runs newest first, and two made in the same millisecond keep a fi
   const names = res.advancedResults.data.map(m => m.name);
   assert.deepEqual(names, ['Newest', 'Middle', 'Oldest']);
   assert.ok(mongoose.isValidObjectId(String(newest._id)));
+});
+
+test('a draft batch carries each material line’s name, stock and value, so its estimate needs no list of every material', async () => {
+  const { biz, material } = await setup();
+  await buy(material, 50, 5000);
+  const { batchId } = await batchUsing(biz, material, 10);
+  const out = await runHandler(getBatch, {
+    resource: await ProductionBatch.findById(batchId),
+    body: {}
+  });
+  const line = out.body.data.lines[0].costLines[0].material;
+  assert.equal(line.name, material.name);
+  assert.equal(line.unit, material.unit);
+  assert.equal(line.stock, 50);
+  assert.equal(line.valuePaisa, 500000);
 });
