@@ -20,8 +20,6 @@ export const SETTLED_BY = new Set([
   JOURNAL_SOURCES.COURIER_PAYMENT
 ]);
 
-const MISSING_BY = 100; // more than Rs 1 short counts as money not recorded
-
 /**
  * The courier invoices covering a set of orders: `of(orderId)` → `{ cod, delivery, return }`, each an invoice summary or
  * undefined. Only invoices recorded in the app are found; a parcel the retired hourly job paid has no invoice and is untouched.
@@ -71,10 +69,12 @@ export const invoiceCover = async ({ business, courier, orders }) => {
         into: names.size ? [...names].join(', ') : null,
         expectedPaisa: inv.expectedPaisa ?? 0,
         receivedPaisa: inv.receivedPaisa ?? 0,
-        // COD parcels were marked paid but the money for them was never recorded.
+        // COD parcels were marked paid but NO money was recorded for them (an old invoice). A courier that paid short is not
+        // this: the shortfall stays on its Khata, and the invoice is still the record for its parcels.
         moneyMissing:
           (inv.codOrders ?? []).length > 0 &&
-          (inv.expectedPaisa ?? 0) - (inv.receivedPaisa ?? 0) > MISSING_BY
+          (inv.expectedPaisa ?? 0) > 0 &&
+          (inv.receivedPaisa ?? 0) <= 0
       };
     };
     const put = (order, kind, inv) => {

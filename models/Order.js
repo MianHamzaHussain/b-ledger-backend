@@ -691,7 +691,8 @@ const OrderSchema = new mongoose.Schema(
 // status: nothing about stock, money or the allowed moves changes. Cleared when the order leaves dispatched, or when the courier's
 // own stage takes over (utils/couriers/adopt.js).
 OrderSchema.pre('save', function () {
-  if (this.comingBack && this.status !== ORDER_STATUS.DISPATCHED) this.comingBack = undefined;
+  // A nested path is always an object, so look at `at`: only an order that really carries the mark is touched.
+  if (this.comingBack?.at && this.status !== ORDER_STATUS.DISPATCHED) this.comingBack = undefined;
 });
 
 OrderSchema.index({ business: 1, status: 1 });

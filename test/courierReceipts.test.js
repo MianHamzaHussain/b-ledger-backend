@@ -10,6 +10,7 @@ import { clearCityCache } from '../utils/couriers/booking.js';
 import { recordCourierWallets } from '../utils/courierWallet.js';
 import { courierWalletParcels } from '../utils/courierWalletStatement.js';
 import { importReceipt, presentPlan, previewReceipt } from '../utils/courierReceipts.js';
+import { courierWalletFor } from '../utils/moneyAccounts.js';
 import { accountBalance } from '../utils/ledger.js';
 import { accountByCode, CODES } from '../utils/chartOfAccounts.js';
 import {
@@ -597,4 +598,49 @@ test('a receipt of one invoiced parcel and one not in B Ledger adds nothing and 
   assert.equal(plan.summary.elsewhereCount, 1);
   assert.equal(plan.summary.willAddCount, 0);
   assert.equal(plan.warnings.length, 0);
+});
+
+// ---- Found in review: an invoice paid INTO THE WALLET is still the record; a short-paid invoice does not block ----
+test('a COD a courier invoice paid into the courier’s wallet is left to the invoice — never topped up per parcel', async () => {
+  const made = await deliveredParcel({ paid: false });
+  const wallet = await courierWalletFor(made.biz._id, made.courier, admin.id);
+  const R = await accountByCode(made.biz._id, CODES.COD_RECEIVABLE);
+  // The new way: the invoice's money went into the wallet.
+  const entry = await postEntry({
+    business: made.biz._id,
+    date: new Date(),
+    memo: 'Invoice INV-W',
+    source: { kind: 'courier-invoice', ref: String(made.courier._id) },
+    lines: [
+      { account: wallet._id, debitPaisa: 379100 },
+      { account: R._id, party: made.courier._id, creditPaisa: 379100 }
+    ],
+    userId: admin.id
+  });
+  await Order.updateOne(
+    { _id: made.order._id },
+    { $set: { paymentStatus: 'paid', courierSettlement: entry._id } }
+  );
+  await CourierInvoice.create({
+    business: made.biz._id,
+    courier: made.courier._id,
+    invoiceNumber: 'INV-W',
+    entry: entry._id,
+    receivedPaisa: 379100,
+    expectedPaisa: 379100,
+    codOrders: [made.order._id],
+    createdBy: admin.id
+  });
+  const walletBefore = await walletBal(made.biz, made.courier);
+  const out = await add(made, receiptOf([DELIVERED_ROW()]));
+  assert.equal(out.rows[0].outcome, 'elsewhere');
+  assert.equal(await walletBal(made.biz, made.courier), walletBefore, 'no per-parcel top-up');
+  assert.equal(await JournalEntry.countDocuments({ 'source.kind': 'courier-receipt' }), 0);
+});
+
+test('an invoice the courier paid short is still the record: the receipt does not wait on it', async () => {
+  const made = await deliveredParcel({ paid: false });
+  await invoiced(made, { received: 200000 }); // Rs 2,000 of Rs 3,791 — a short payment, the rest on the Khata
+  const out = await add(made, receiptOf([DELIVERED_ROW()]));
+  assert.equal(out.rows[0].outcome, 'elsewhere');
 });

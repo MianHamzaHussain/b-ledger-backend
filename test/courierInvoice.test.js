@@ -494,3 +494,16 @@ test("another courier's wallet can not receive an invoice's money", async () => 
   const ok = await money(ctx, inv, { amount: 1920, account: String(own._id) });
   assert.equal(ok.status, 201);
 });
+
+test('a short-paid invoice is listed as short, not as money never recorded', async () => {
+  const ctx = await setup();
+  const a = await parcel(ctx);
+  await invoice(ctx.courier, { received: 1000, cod: [String(a._id)] });
+  const list = await runHandler(getCourierInvoices, {
+    resource: ctx.courier,
+    query: { page: 1, limit: 20 }
+  });
+  assert.equal(list.body.data[0].moneyMissing, false);
+  assert.equal(list.body.data[0].short, true);
+  assert.equal(list.body.data[0].missing, 920);
+});

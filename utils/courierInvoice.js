@@ -373,8 +373,10 @@ export const listCourierInvoices = async ({ courier, page = 1, limit = 20 }) => 
       received: fromPaisa(d.receivedPaisa ?? 0),
       // Where it arrived (account names), or nowhere yet.
       accounts: where,
-      // COD parcels were marked paid but the money for them was never recorded (more than Rs 1 short).
-      moneyMissing: hasCod && (d.expectedPaisa ?? 0) - (d.receivedPaisa ?? 0) > 100,
+      // COD parcels were marked paid but NO money was recorded for them (an old invoice).
+      moneyMissing: hasCod && (d.expectedPaisa ?? 0) > 0 && (d.receivedPaisa ?? 0) <= 0,
+      // Less arrived than the invoice says (more than Rs 1): a short payment, or money still to record.
+      short: hasCod && (d.expectedPaisa ?? 0) - (d.receivedPaisa ?? 0) > 100,
       missing: fromPaisa(Math.max(0, (d.expectedPaisa ?? 0) - (d.receivedPaisa ?? 0)))
     };
   });

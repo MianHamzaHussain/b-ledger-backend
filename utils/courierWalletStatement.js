@@ -172,7 +172,15 @@ const khataBlock = async (business, courierId) => {
     {
       $group: {
         _id: null,
-        net: { $sum: { $subtract: ['$lines.debitPaisa', '$lines.creditPaisa'] } }
+        // A line missing one side counts it as 0, as the rest of the ledger does.
+        net: {
+          $sum: {
+            $subtract: [
+              { $ifNull: ['$lines.debitPaisa', 0] },
+              { $ifNull: ['$lines.creditPaisa', 0] }
+            ]
+          }
+        }
       }
     }
   ]);

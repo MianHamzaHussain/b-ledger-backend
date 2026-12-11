@@ -330,6 +330,11 @@ export const planReceipt = async ({ business, courier, receipt, wallet = null, c
             })
           });
         }
+        // A courier invoice recorded this COD — into a bank or into the wallet. It is the record: its money is one lump for the
+        // whole invoice, so there is no per-parcel figure to top up from. Checked before the old wallet job's top-up, because an
+        // invoice into the wallet also "touches the wallet".
+        const inv = cover.of(order._id).cod;
+        if (inv) return inv.moneyMissing ? wait(moneyMissingReason(inv)) : elsewhere(order, inv);
         const paidBy = entryById.get(String(order.courierSettlement));
         if (order.paymentStatus === PAYMENT_STATUS.PAID && touchesWallet(paidBy)) {
           const had =
@@ -349,8 +354,6 @@ export const planReceipt = async ({ business, courier, receipt, wallet = null, c
             })
           });
         }
-        const inv = cover.of(order._id).cod;
-        if (inv) return inv.moneyMissing ? wait(moneyMissingReason(inv)) : elsewhere(order, inv);
         return wait(
           'Already recorded as paid in B Ledger by something other than a PostEx receipt. Check it in Books, then add this receipt again.'
         );
