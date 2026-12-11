@@ -337,7 +337,6 @@ test('a refunded order whose COD the courier has not paid can still be settled o
     resource: await Party.findById(ctx.courier._id),
     body: courierInvoiceSchema.parse({
       received: 2680,
-      account: ctx.cash,
       cod: [String(order._id)]
     })
   });

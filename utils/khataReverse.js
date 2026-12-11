@@ -38,6 +38,7 @@ export const BOOKS_REVERSIBLE = new Set([
   JOURNAL_SOURCES.ASSET,
   JOURNAL_SOURCES.ASSET_SALE,
   JOURNAL_SOURCES.COURIER_INVOICE,
+  JOURNAL_SOURCES.COURIER_INVOICE_MONEY,
   JOURNAL_SOURCES.COURIER_RECEIPT,
   JOURNAL_SOURCES.COURIER_PAYMENT,
   JOURNAL_SOURCES.CLOSING
@@ -64,6 +65,8 @@ export const reverseMessage = (kind, entry) => {
       return 'Undo this on the order';
     case JOURNAL_SOURCES.COURIER_INVOICE:
       return 'Undo this by reversing the courier invoice (Accountant tools)';
+    case JOURNAL_SOURCES.COURIER_INVOICE_MONEY:
+      return 'Undo this in Accountant tools: it is money recorded for a courier invoice';
     case JOURNAL_SOURCES.MATERIAL:
       return 'Undo this on the material (Raw materials)';
     case JOURNAL_SOURCES.GOODS_RECEIPT:

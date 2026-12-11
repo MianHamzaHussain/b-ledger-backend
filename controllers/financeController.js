@@ -3,6 +3,7 @@ import Account from '../models/Account.js';
 import JournalEntry from '../models/JournalEntry.js';
 import PeriodLock from '../models/PeriodLock.js';
 import Party from '../models/Party.js';
+import CourierInvoice from '../models/CourierInvoice.js';
 import Partner from '../models/Partner.js';
 import asyncHandler from '../middlewares/asyncHandler.js';
 import ErrorResponse from '../utils/errorResponse.js';
@@ -19,7 +20,7 @@ import { resolveMoney } from '../utils/moneyAccounts.js';
 import { cashbook, cashbookPage, moneySummary } from '../utils/cashbook.js';
 import { courierWalletParcels, courierWalletSummary } from '../utils/courierWalletStatement.js';
 import { inScope } from '../utils/scope.js';
-import { undoCourierInvoice } from '../utils/courierInvoice.js';
+import { undoCourierInvoice, undoCourierInvoiceMoney } from '../utils/courierInvoice.js';
 import { courierServiceOf } from '../utils/couriers/service.js';
 import {
   importReceipt,
@@ -795,6 +796,15 @@ export const reverseJournalEntry = asyncHandler(async (req, res, next) => {
   const guarded = await assetEntryGuard(entry);
   if (guarded.refuse) return next(new ErrorResponse(guarded.refuse, 400));
 
+  // An invoice's own entry can not be reversed while money recorded for it stands: its parcels would reopen while the
+  // money stays counted. Reverse that money first.
+  if (entry.source?.kind === JOURNAL_SOURCES.COURIER_INVOICE) {
+    const inv = await CourierInvoice.findOne({ entry: entry._id }).select('moneyEntries').lean();
+    if (inv?.moneyEntries?.length) {
+      return next(new ErrorResponse('Reverse the money recorded for this invoice first.', 400));
+    }
+  }
+
   const reversal = await reverseEntry(entry._id, {
     userId: req.user.id,
     memo: req.body.memo
@@ -803,6 +813,10 @@ export const reverseJournalEntry = asyncHandler(async (req, res, next) => {
   // Undoing a courier invoice reopens its CODs and the charges it billed.
   if (entry.source?.kind === JOURNAL_SOURCES.COURIER_INVOICE) {
     await undoCourierInvoice(entry._id);
+  }
+  // Undoing money recorded for an invoice takes it off the invoice; the parcels stay paid, as the invoice said.
+  if (entry.source?.kind === JOURNAL_SOURCES.COURIER_INVOICE_MONEY) {
+    await undoCourierInvoiceMoney(entry._id);
   }
   // Undoing a PostEx receipt's entry puts its parcels back as they were, waiting for the receipt again.
   if (entry.source?.kind === JOURNAL_SOURCES.COURIER_RECEIPT) {

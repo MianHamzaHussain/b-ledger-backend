@@ -191,6 +191,8 @@ export const JOURNAL_SOURCES = {
   CUSTOM_COST: 'custom-cost',
   // A courier's invoice: the COD it paid and the charges it billed, by parcel.
   COURIER_INVOICE: 'courier-invoice',
+  // Money that arrived for an invoice, recorded after the invoice itself (an old invoice that never said where it went).
+  COURIER_INVOICE_MONEY: 'courier-invoice-money',
   // A PostEx receipt (CPR) added to the courier's wallet: what PostEx actually paid and charged, by parcel.
   COURIER_RECEIPT: 'courier-receipt',
   // TCS's own payment figures recorded by themselves (utils/tcsPayouts.js) — kept apart from the paper statement.

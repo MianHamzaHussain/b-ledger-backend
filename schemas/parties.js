@@ -130,3 +130,20 @@ export const courierInvoiceSchema = z.object({
     .default([]),
   memo: z.string().trim().max(200).optional()
 });
+
+/** Past invoices of a courier, a page at a time. */
+export const courierInvoicesQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(50).default(20)
+});
+
+/** Money that arrived for an invoice entered without it. `clientRef` makes a repeated tap a no-op. */
+export const invoiceMoneySchema = z.object({
+  amount: z.coerce.number({ error: 'Enter how much arrived' }).positive('Enter how much arrived'),
+  /** A money account (bank, cash or the courier's own wallet). */
+  account: z.string().min(1, 'Choose where it arrived'),
+  date: z.union([z.string(), z.date()]).optional(),
+  clientRef: z.string().trim().min(8).max(80),
+  /** The person confirms an amount above what the invoice says. */
+  allowOver: z.boolean().optional()
+});

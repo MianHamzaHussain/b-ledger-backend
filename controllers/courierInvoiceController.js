@@ -1,7 +1,12 @@
 import asyncHandler from '../middlewares/asyncHandler.js';
 import ErrorResponse from '../utils/errorResponse.js';
-import { openCourierItems, recordCourierInvoice } from '../utils/courierInvoice.js';
-import { resolveMoney } from '../utils/moneyAccounts.js';
+import {
+  invoiceMoneyAccount,
+  listCourierInvoices,
+  openCourierItems,
+  recordCourierInvoice,
+  recordInvoiceMoney
+} from '../utils/courierInvoice.js';
 import { toPaisa, fromPaisa } from '../utils/money.js';
 import { PARTY_TYPES } from '../utils/constants.js';
 
@@ -51,8 +56,9 @@ export const createCourierInvoice = asyncHandler(async (req, res) => {
   assertCourier(courier);
   const { invoiceNumber, invoiceDate, account, cod = [], charges = [], memo } = req.body;
   const receivedPaisa = toPaisa(Number(req.body.received) || 0);
+  // Courier money always goes into the courier's own wallet; another account is refused.
   const money =
-    receivedPaisa > 0 ? await resolveMoney(courier.business, { account }, req.user) : null;
+    receivedPaisa > 0 || account ? await invoiceMoneyAccount(courier, account, req.user.id) : null;
 
   const result = await recordCourierInvoice({
     courier,
@@ -75,6 +81,54 @@ export const createCourierInvoice = asyncHandler(async (req, res) => {
       difference: rupees(result.differencePaisa),
       codCount: result.codCount,
       chargeCount: result.chargeCount
+    }
+  });
+});
+
+/**
+ * @desc   A courier's past invoices, newest first, each with what it expected, what arrived and where — and whether the
+ *         money for its parcels was never recorded.
+ * @route  GET /api/v1/parties/:id/courier-invoices  (journal:read — scoped)
+ */
+export const getCourierInvoices = asyncHandler(async (req, res) => {
+  const courier = req.resource;
+  assertCourier(courier);
+  const { page, limit } = req.query;
+  const { total, rows } = await listCourierInvoices({ courier, page, limit });
+  res.status(200).json({
+    success: true,
+    count: rows.length,
+    total,
+    pagination: page * limit < total ? { next: { page: page + 1, limit } } : {},
+    data: rows
+  });
+});
+
+/**
+ * @desc   Money that arrived for an invoice that never said where it went ("Money arrived"). Once only per `clientRef`.
+ * @route  POST /api/v1/parties/:id/courier-invoices/:invoiceId/money  (journal:create — scoped)
+ */
+export const addInvoiceMoney = asyncHandler(async (req, res) => {
+  const courier = req.resource;
+  assertCourier(courier);
+  const { amount, account, date, clientRef, allowOver } = req.body;
+  const out = await recordInvoiceMoney({
+    courier,
+    invoiceId: req.params.invoiceId,
+    amountPaisa: toPaisa(amount),
+    account,
+    date,
+    clientRef,
+    allowOver,
+    userId: req.user.id,
+    user: req.user
+  });
+  res.status(out.repeated ? 200 : 201).json({
+    success: true,
+    data: {
+      received: rupees(out.invoice.receivedPaisa),
+      expected: rupees(out.invoice.expectedPaisa),
+      entry: out.entry?._id ?? null
     }
   });
 });

@@ -113,7 +113,6 @@ test('return first, after the courier paid: its khata stays right and the like-f
     resource: await Party.findById(ctx.courier._id),
     body: courierInvoiceSchema.parse({
       received: 2880,
-      account: ctx.cash,
       cod: [String(original._id)]
     })
   });

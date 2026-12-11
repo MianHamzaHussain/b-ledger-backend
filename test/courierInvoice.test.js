@@ -15,13 +15,14 @@ import Order from '../models/Order.js';
 import JournalEntry from '../models/JournalEntry.js';
 import CourierInvoice from '../models/CourierInvoice.js';
 import Party from '../models/Party.js';
+import Account from '../models/Account.js';
 import { accountByCode, CODES } from '../utils/chartOfAccounts.js';
 import { partyBalance, accountBalance } from '../utils/ledger.js';
 import { updateOrderStatus, updateOrderPayment } from '../controllers/orderController.js';
 import { getCourierItems, createCourierInvoice } from '../controllers/courierInvoiceController.js';
 import { reverseJournalEntry } from '../controllers/financeController.js';
 import { orderStatusSchema } from '../schemas/orders.js';
-import { courierInvoiceSchema } from '../schemas/parties.js';
+import { courierInvoiceSchema, invoiceMoneySchema } from '../schemas/parties.js';
 import { toPaisa } from '../utils/money.js';
 import { profitAndLoss } from '../utils/reports.js';
 
@@ -85,8 +86,6 @@ const invoice = async (courier, body) =>
     body: courierInvoiceSchema.parse({ invoiceDate: '2026-09-20', ...body })
   });
 
-const cashAccount = async biz => String((await accountByCode(biz._id, CODES.CASH))._id);
-
 test('a delivered parcel is open for its COD and its charge; a return for its charge', async () => {
   const ctx = await setup();
   const delivered = await parcel(ctx);
@@ -104,7 +103,6 @@ test('a delivered parcel is open for its COD and its charge; a return for its ch
 test('TCS style: charges billed one week, the COD paid the next', async () => {
   const ctx = await setup();
   const order = await parcel(ctx);
-  const cash = await cashAccount(ctx.biz);
 
   // Week 1 — only the charge, deducted from other money: nothing arrives.
   const week1 = await invoice(ctx.courier, {
@@ -123,7 +121,6 @@ test('TCS style: charges billed one week, the COD paid the next', async () => {
   const week2 = await invoice(ctx.courier, {
     invoiceNumber: 'INV-2',
     received: 1920,
-    account: cash,
     cod: [String(order._id)]
   });
   assert.equal(week2.body.data.difference, 0);
@@ -135,8 +132,9 @@ test('TCS style: charges billed one week, the COD paid the next', async () => {
   assert.equal(await partyBalance(ctx.biz._id, ctx.courier._id), -toPaisa(180));
   assert.equal((await items(ctx.courier)).length, 0, 'nothing left open');
 
-  const courier = await Party.findById(ctx.courier._id);
-  assert.equal(String(courier.defaultMoneyAccount), cash, 'remembers where the money landed');
+  // The money went into the courier's own wallet, never a bank.
+  const wallet = await Account.findOne({ business: ctx.biz._id, courier: ctx.courier._id });
+  assert.equal(await accountBalance(ctx.biz._id, wallet._id), toPaisa(1920));
 });
 
 test('COD and charge on one invoice: expected is net minus the charge', async () => {
@@ -147,7 +145,6 @@ test('COD and charge on one invoice: expected is net minus the charge', async ()
   const out = await invoice(ctx.courier, {
     invoiceNumber: 'PX-77',
     received: 1650,
-    account: await cashAccount(ctx.biz),
     cod: [String(a._id)],
     charges: [
       { order: String(a._id), kind: 'delivery', amount: 150 },
@@ -169,7 +166,6 @@ test('a short payment stays on the courier balance', async () => {
   const out = await invoice(ctx.courier, {
     invoiceNumber: 'S-1',
     received: 1700,
-    account: await cashAccount(ctx.biz),
     cod: [String(a._id)],
     charges: [{ order: String(a._id), kind: 'delivery', amount: 200 }]
   });
@@ -226,7 +222,6 @@ test('reversing an invoice reopens its CODs and charges and frees its number', a
   const out = await invoice(ctx.courier, {
     invoiceNumber: 'REV',
     received: 1740,
-    account: await cashAccount(ctx.biz),
     cod: [String(a._id)],
     charges: [{ order: String(a._id), kind: 'delivery', amount: 180 }]
   });
@@ -243,7 +238,6 @@ test('reversing an invoice reopens its CODs and charges and frees its number', a
   await invoice(ctx.courier, {
     invoiceNumber: 'REV',
     received: 1720,
-    account: await cashAccount(ctx.biz),
     cod: [String(a._id)],
     charges: [{ order: String(a._id), kind: 'delivery', amount: 200 }]
   });
@@ -275,13 +269,11 @@ test('an invoice needs no number — the tracking numbers are what settle', asyn
   const ctx = await setup();
   const a = await parcel(ctx);
   const b = await parcel(ctx);
-  const cash = await cashAccount(ctx.biz);
 
   // Two weeks, neither with a number (a TCS week can have a blank one).
   const first = await invoice(ctx.courier, {
     invoiceNumber: '',
     received: 1920,
-    account: cash,
     cod: [String(a._id)]
   });
   assert.equal(first.body.data.invoice.invoiceNumber, undefined);
@@ -292,7 +284,213 @@ test('an invoice needs no number — the tracking numbers are what settle', asyn
 
   // The per-parcel check still stops paying the same COD twice.
   await assert.rejects(
-    invoice(ctx.courier, { received: 1920, account: cash, cod: [String(a._id)] }),
+    invoice(ctx.courier, { received: 1920, cod: [String(a._id)] }),
     /no unpaid COD/
   );
+});
+
+// ---- Courier money goes into the courier's own wallet, and an old invoice's missing money can be recorded ----
+import PeriodLock from '../models/PeriodLock.js';
+import { addInvoiceMoney, getCourierInvoices } from '../controllers/courierInvoiceController.js';
+import { courierWalletFor } from '../utils/moneyAccounts.js';
+
+const walletOf = async ctx => courierWalletFor(ctx.biz._id, ctx.courier, userId);
+const walletBalance = async ctx => accountBalance(ctx.biz._id, (await walletOf(ctx))._id);
+
+/** An invoice as the old screen could make it: COD parcels marked paid, no money recorded and no entry at all. */
+const oldInvoice = async (ctx, orders) => {
+  await Order.updateMany(
+    { _id: { $in: orders.map(o => o._id) } },
+    { $set: { paymentStatus: 'paid' } }
+  );
+  return CourierInvoice.create({
+    business: ctx.biz._id,
+    courier: ctx.courier._id,
+    invoiceNumber: 'OLD-1',
+    invoiceDate: new Date('2026-09-01'),
+    receivedPaisa: 0,
+    expectedPaisa: toPaisa(1920) * orders.length,
+    codOrders: orders.map(o => o._id),
+    createdBy: userId
+  });
+};
+const money = (ctx, inv, body) =>
+  runHandler(addInvoiceMoney, {
+    resource: ctx.courier,
+    params: { invoiceId: String(inv._id) },
+    body: invoiceMoneySchema.parse({ clientRef: `tap-${Math.random()}`, ...body })
+  });
+
+test("a new invoice's money goes into the courier's wallet — never a bank", async () => {
+  const ctx = await setup();
+  const a = await parcel(ctx);
+  await invoice(ctx.courier, { received: 1920, cod: [String(a._id)] });
+  assert.equal(await walletBalance(ctx), toPaisa(1920));
+});
+
+test('another account for the money is refused and nothing is written', async () => {
+  const ctx = await setup();
+  const a = await parcel(ctx);
+  const cash = String((await accountByCode(ctx.biz._id, CODES.CASH))._id);
+  const entries = await JournalEntry.countDocuments();
+  await assert.rejects(
+    invoice(ctx.courier, { received: 1920, account: cash, cod: [String(a._id)] }),
+    /goes into .* wallet first/
+  );
+  assert.equal(await JournalEntry.countDocuments(), entries);
+  assert.equal(await CourierInvoice.countDocuments(), 0);
+  assert.equal((await Order.findById(a._id)).paymentStatus, 'unpaid');
+});
+
+test('a COD can not be ticked with nothing paid out: no entry, no invoice, no parcel marked paid', async () => {
+  const ctx = await setup();
+  const a = await parcel(ctx);
+  const entries = await JournalEntry.countDocuments();
+  await assert.rejects(
+    invoice(ctx.courier, { cod: [String(a._id)] }),
+    /This invoice pays Rs 1,920 for 1 parcel\. Enter what .* paid out\./
+  );
+  assert.equal(await JournalEntry.countDocuments(), entries);
+  assert.equal(await CourierInvoice.countDocuments(), 0);
+  assert.equal((await Order.findById(a._id)).paymentStatus, 'unpaid');
+});
+
+test('an old invoice with no money shows as missing, and "Money arrived" records it in the bank', async () => {
+  const ctx = await setup();
+  const a = await parcel(ctx);
+  const inv = await oldInvoice(ctx, [a]);
+  const cash = (await accountByCode(ctx.biz._id, CODES.CASH))._id;
+  const owedBefore = await partyBalance(ctx.biz._id, ctx.courier._id);
+  assert.equal(owedBefore, toPaisa(1920), 'the Khata still counts the paid COD');
+
+  const list = await runHandler(getCourierInvoices, {
+    resource: ctx.courier,
+    query: { page: 1, limit: 20 }
+  });
+  assert.equal(list.body.data[0].moneyMissing, true);
+  assert.equal(list.body.data[0].missing, 1920);
+
+  const out = await money(ctx, inv, { amount: 1920, account: String(cash), date: '2026-09-02' });
+  assert.equal(out.status, 201);
+  assert.equal(await accountBalance(ctx.biz._id, cash), toPaisa(1920));
+  assert.equal(await partyBalance(ctx.biz._id, ctx.courier._id), 0, 'the Khata agrees');
+  const fresh = await CourierInvoice.findById(inv._id);
+  assert.equal(fresh.receivedPaisa, toPaisa(1920));
+  assert.equal(fresh.moneyEntries.length, 1);
+  assert.ok((await Order.findById(a._id)).courierSettlement, 'the parcel now points at the money');
+
+  const after = await runHandler(getCourierInvoices, {
+    resource: ctx.courier,
+    query: { page: 1, limit: 20 }
+  });
+  assert.equal(after.body.data[0].moneyMissing, false);
+  assert.deepEqual(after.body.data[0].accounts.length, 1);
+});
+
+test('reversing that money puts the Khata and the bank back and leaves the parcel paid', async () => {
+  const ctx = await setup();
+  const a = await parcel(ctx);
+  const inv = await oldInvoice(ctx, [a]);
+  const cash = (await accountByCode(ctx.biz._id, CODES.CASH))._id;
+  const out = await money(ctx, inv, { amount: 1920, account: String(cash) });
+  const entry = await JournalEntry.findById(out.body.data.entry);
+  await runHandler(reverseJournalEntry, { resource: entry, body: {} });
+
+  assert.equal(await accountBalance(ctx.biz._id, cash), 0);
+  assert.equal(await partyBalance(ctx.biz._id, ctx.courier._id), toPaisa(1920));
+  const fresh = await CourierInvoice.findById(inv._id);
+  assert.equal(fresh.receivedPaisa, 0);
+  assert.equal(fresh.moneyEntries.length, 0);
+  const parcelNow = await Order.findById(a._id);
+  assert.equal(parcelNow.paymentStatus, 'paid', 'the invoice said it was paid — it stays paid');
+  assert.equal(parcelNow.courierSettlement, undefined);
+});
+
+test('more than the invoice says needs a confirmation', async () => {
+  const ctx = await setup();
+  const a = await parcel(ctx);
+  const inv = await oldInvoice(ctx, [a]);
+  const cash = String((await accountByCode(ctx.biz._id, CODES.CASH))._id);
+  await assert.rejects(
+    money(ctx, inv, { amount: 2500, account: cash }),
+    /more than the invoice says/
+  );
+  await money(ctx, inv, { amount: 2500, account: cash, allowOver: true });
+});
+
+test('money for an invoice dated in a locked week is refused, naming the day', async () => {
+  const ctx2 = await setup();
+  const b = await parcel(ctx2);
+  const inv2 = await oldInvoice(ctx2, [b]);
+  await PeriodLock.create({
+    business: ctx2.biz._id,
+    periodEnd: new Date('2099-01-01T00:00:00Z'),
+    lockedBy: userId
+  });
+  const cash2 = String((await accountByCode(ctx2.biz._id, CODES.CASH))._id);
+  await assert.rejects(
+    money(ctx2, inv2, { amount: 1920, account: cash2, date: '2026-09-02' }),
+    /locked through/
+  );
+  assert.equal((await CourierInvoice.findById(inv2._id)).moneyEntries.length, 0);
+});
+
+test('the same tap sent twice records the money once', async () => {
+  const ctx = await setup();
+  const a = await parcel(ctx);
+  const inv = await oldInvoice(ctx, [a]);
+  const cash = String((await accountByCode(ctx.biz._id, CODES.CASH))._id);
+  const body = invoiceMoneySchema.parse({
+    amount: 1920,
+    account: cash,
+    clientRef: 'one-tap-ref-1'
+  });
+  const req = { resource: ctx.courier, params: { invoiceId: String(inv._id) }, body };
+  const first = await runHandler(addInvoiceMoney, req);
+  const second = await runHandler(addInvoiceMoney, req);
+  assert.equal(first.status, 201);
+  assert.equal(second.status, 200);
+  assert.equal(second.body.data.entry.toString(), first.body.data.entry.toString());
+  assert.equal(
+    await accountBalance(ctx.biz._id, (await accountByCode(ctx.biz._id, CODES.CASH))._id),
+    toPaisa(1920)
+  );
+  assert.equal((await CourierInvoice.findById(inv._id)).moneyEntries.length, 1);
+});
+
+test("an invoice's own entry can not be reversed while money recorded for it stands", async () => {
+  const ctx = await setup();
+  const a = await parcel(ctx);
+  // A short payment: the entry exists, 920 still to come.
+  const made = await invoice(ctx.courier, { received: 1000, cod: [String(a._id)] });
+  const inv = made.body.data.invoice;
+  const cash = String((await accountByCode(ctx.biz._id, CODES.CASH))._id);
+  const extra = await money(ctx, inv, { amount: 920, account: cash });
+  const own = await JournalEntry.findById(inv.entry);
+  await assert.rejects(
+    runHandler(reverseJournalEntry, { resource: own, body: {} }),
+    /Reverse the money recorded for this invoice first/
+  );
+  // Reverse the money first, then the invoice can be undone.
+  await runHandler(reverseJournalEntry, {
+    resource: await JournalEntry.findById(extra.body.data.entry),
+    body: {}
+  });
+  await runHandler(reverseJournalEntry, { resource: own, body: {} });
+  assert.equal((await Order.findById(a._id)).paymentStatus, 'unpaid');
+});
+
+test("another courier's wallet can not receive an invoice's money", async () => {
+  const ctx = await setup();
+  const a = await parcel(ctx);
+  const inv = await oldInvoice(ctx, [a]);
+  const other = await makeParty(ctx.biz._id, 'courier', { name: 'Other Courier' });
+  const theirs = await courierWalletFor(ctx.biz._id, other, userId);
+  await assert.rejects(
+    money(ctx, inv, { amount: 1920, account: String(theirs._id) }),
+    /another courier/
+  );
+  const own = await walletOf(ctx);
+  const ok = await money(ctx, inv, { amount: 1920, account: String(own._id) });
+  assert.equal(ok.status, 201);
 });
