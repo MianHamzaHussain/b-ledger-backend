@@ -21,6 +21,7 @@ import {
   orderSwapSchema,
   orderReplacementSchema,
   orderTrackingSchema,
+  orderComingBackSchema,
   orderAttemptSchema,
   orderNoteSchema,
   orderCustomerNoteSchema,
@@ -45,12 +46,15 @@ import {
 } from '../schemas/orders.js';
 import Order from '../models/Order.js';
 import { hideVoided } from '../middlewares/hideVoided.js';
+import { stageFilter } from '../middlewares/stageFilter.js';
 import { logAccess } from '../middlewares/logAccess.js';
 import { ORDER_LIST_FIELDS, ORDER_SEARCH_FIELDS } from '../utils/orderListFields.js';
 import {
   getOrders,
   getOrder,
   getOrderNeighbours,
+  markComingBack,
+  clearComingBack,
   createOrder,
   updateOrder,
   exchangeReturn,
@@ -378,6 +382,39 @@ router.get(
 
 /**
  * @swagger
+ * /orders/{id}/coming-back:
+ *   post:
+ *     summary: Mark a hand-tracked, dispatched parcel as coming back
+ *     description: >
+ *       A mark, not a status: no stock, money or status changes. The parcel then shows under Returning (the stage filter and
+ *       tile) like a connected parcel the courier says is returning. Refused for a parcel the courier follows by itself.
+ *     tags: [Orders]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters: [{ in: path, name: id, required: true, schema: { type: string } }]
+ *     requestBody:
+ *       content:
+ *         application/json:
+ *           schema: { type: object, properties: { note: { type: string, maxLength: 200 } } }
+ *     responses:
+ *       200: { description: Marked }
+ *       400: { description: Not dispatched, followed by its courier, or already marked }
+ *       404: { description: Not found, or outside your businesses }
+ *   delete:
+ *     summary: Take the coming-back mark off
+ *     tags: [Orders]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters: [{ in: path, name: id, required: true, schema: { type: string } }]
+ *     responses:
+ *       200: { description: Cleared }
+ *       400: { description: It was not marked }
+ */
+router
+  .route('/:id/coming-back')
+  .post(can('orders', 'update'), loadScoped(Order), validate(orderComingBackSchema), markComingBack)
+  .delete(can('orders', 'update'), loadScoped(Order), clearComingBack);
+
+/**
+ * @swagger
  * /orders/{id}/courier-refresh:
  *   post:
  *     summary: Ask the courier about this parcel now and apply its answer
@@ -436,6 +473,7 @@ router.get(
   can('orders', 'read'),
   loadScoped(Order),
   hideVoided,
+  stageFilter,
   getOrderNeighbours
 );
 
@@ -532,6 +570,7 @@ router
   .get(
     can('orders', 'read'),
     hideVoided,
+    stageFilter,
     // Lean list: the cards show who it's for, #, today's serial, tracking, status, what was
     // ordered (names only), item count, total and payment. Full details (items, courier, remittance)
     // come from the detail-by-id endpoint. Search still matches name/phone/

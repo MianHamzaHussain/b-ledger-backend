@@ -431,6 +431,12 @@ const OrderSchema = new mongoose.Schema(
      * We deliver this parcel ourselves — no courier, so no COD tax and no courier invoice. Set at
      * dispatch, with `deliveredBy` (an employee or anyone: a label, not a user account).
      */
+    /** Marked by a person as coming back (hand-tracked parcels only). `by` is from the token. */
+    comingBack: {
+      at: { type: Date },
+      by: { type: mongoose.Schema.ObjectId, ref: 'User' },
+      note: { type: String, trim: true, maxlength: 200 }
+    },
     selfDelivery: { type: Boolean, default: false },
     /**
      * The parcel as the courier's own service knows it (PostEx): booked from the dispatch dialog,
@@ -680,6 +686,13 @@ const OrderSchema = new mongoose.Schema(
     }
   }
 );
+
+// A parcel someone tracks by hand can be marked "coming back" before it is Returned. It is a MARK on a dispatched order, never a
+// status: nothing about stock, money or the allowed moves changes. Cleared when the order leaves dispatched, or when the courier's
+// own stage takes over (utils/couriers/adopt.js).
+OrderSchema.pre('save', function () {
+  if (this.comingBack && this.status !== ORDER_STATUS.DISPATCHED) this.comingBack = undefined;
+});
 
 OrderSchema.index({ business: 1, status: 1 });
 // The Orders list filtered to one brand.
