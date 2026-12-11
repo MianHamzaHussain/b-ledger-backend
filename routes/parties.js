@@ -1,12 +1,13 @@
 import express from 'express';
 import { protect } from '../middlewares/auth.js';
-import { can, loadScoped, restrictBusinessToScope } from '../middlewares/permissions.js';
+import { can, canAny, loadScoped, restrictBusinessToScope } from '../middlewares/permissions.js';
 import advancedResults from '../middlewares/advancedResults.js';
 import { validate } from '../middlewares/validate.js';
 import Party from '../models/Party.js';
 import {
   partyCreateSchema,
   partyUpdateSchema,
+  courierServiceSchema,
   partyTransactionSchema,
   partyOpeningSchema,
   courierInvoiceSchema,
@@ -25,6 +26,7 @@ import {
   getParty,
   createParty,
   updateParty,
+  setCourierService,
   deleteParty,
   getPartyStatement,
   getPartySummary,
@@ -218,6 +220,38 @@ router.post(
  *       404: { description: Not found or out of scope }
  */
 router.get('/:id/statement', can('parties', 'read'), loadScoped(Party), getPartyStatement);
+
+/**
+ * @swagger
+ * /parties/{id}/courier-service:
+ *   put:
+ *     summary: Say whose receipts and statements a hand-tracked courier's wallet takes
+ *     tags: [Parties]
+ *     security: [{ bearerAuth: [] }]
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [courierService]
+ *             properties:
+ *               courierService: { type: string, enum: [postex, tcs, other] }
+ *     responses:
+ *       200: { description: The courier }
+ *       400: { description: Not a courier, or it is connected (its connection decides) }
+ *       404: { description: Not found, or outside your businesses }
+ */
+router.put(
+  '/:id/courier-service',
+  canAny([
+    ['parties', 'update'],
+    ['integrations', 'update']
+  ]),
+  loadScoped(Party),
+  validate(courierServiceSchema),
+  setCourierService
+);
 
 /**
  * @swagger

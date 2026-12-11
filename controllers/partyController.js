@@ -10,7 +10,8 @@ import { ensureChart } from '../utils/chartOfAccounts.js';
 import { partyLedgerReport } from '../utils/reports.js';
 import { partyTransactionLines, allocateCustomerPayment } from '../utils/partyPosting.js';
 import { KHATA_REVERSIBLE, reverseKhataEntry } from '../utils/khataReverse.js';
-import { resolveMoney } from '../utils/moneyAccounts.js';
+import Account from '../models/Account.js';
+import { courierWalletFor, resolveMoney } from '../utils/moneyAccounts.js';
 import { computeRemittance } from '../utils/orderPosting.js';
 import { fromPaisa, toPaisa } from '../utils/money.js';
 import { recordPartyOpening } from '../utils/opening.js';
@@ -100,16 +101,64 @@ const handlers = createCrudHandlers({
         400
       );
     }
+    // A courier's wallet is its own account, and money moved out of it names no party — so look at the wallet too.
+    if (doc.type === PARTY_TYPES.COURIER) {
+      const wallet = await Account.findOne({ business: doc.business, courier: doc._id });
+      if (wallet && (await JournalEntry.countDocuments({ 'lines.account': wallet._id })) > 0) {
+        return new ErrorResponse('Its wallet has records. Deactivate it instead.', 400);
+      }
+      if (wallet) await Account.deleteOne({ _id: wallet._id });
+    }
     return null;
   }
 });
 
-export const {
-  getOne: getParty,
-  create: createParty,
-  update: updateParty,
-  remove: deleteParty
-} = handlers;
+export const { getOne: getParty, update: updateParty, remove: deleteParty } = handlers;
+
+/**
+ * @desc   Add a party. A courier gets its wallet in the same request — receipts, courier invoices and Move money all
+ *         need it — and if the wallet can not be made the courier is removed, so there is never a courier without one.
+ * @route  POST /api/v1/parties  (parties:create — scoped)
+ */
+export const createParty = asyncHandler(async (req, res) => {
+  const body = { ...req.body };
+  if (body.type !== PARTY_TYPES.COURIER) delete body.courierService;
+  const party = await Party.create(body);
+  if (party.type === PARTY_TYPES.COURIER) {
+    try {
+      await courierWalletFor(party.business, party, req.user.id);
+    } catch (err) {
+      await Account.deleteMany({ business: party.business, courier: party._id }).catch(() => {});
+      await Party.deleteOne({ _id: party._id }).catch(() => {});
+      throw err;
+    }
+  }
+  res.status(201).json({ success: true, data: party });
+});
+
+/**
+ * @desc   Say whose receipts and statements a courier's wallet takes (PostEx, TCS or other). A connected courier's is
+ *         its connection's; this is for one tracked by hand.
+ * @route  PUT /api/v1/parties/:id/courier-service  (parties:update or integrations:update — scoped)
+ */
+export const setCourierService = asyncHandler(async (req, res, next) => {
+  const party = req.resource;
+  if (party.type !== PARTY_TYPES.COURIER) {
+    return next(new ErrorResponse('Only a courier has a service', 400));
+  }
+  if (party.integration?.provider) {
+    return next(
+      new ErrorResponse(
+        `This courier is connected to ${party.integration.provider === 'tcs' ? 'TCS' : 'PostEx'}, so that is its service`,
+        400
+      )
+    );
+  }
+  party.courierService = req.body.courierService;
+  party.updatedBy = req.user.id;
+  await party.save();
+  res.status(200).json({ success: true, data: party });
+});
 
 /**
  * @desc   List parties with each one's running balance merged in

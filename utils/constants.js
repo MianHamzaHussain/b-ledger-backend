@@ -139,6 +139,16 @@ export const NORMAL_BALANCE = {
 };
 
 /**
+ * Which courier's paper a courier party is for. PostEx and TCS have receipts / statements we can read; `other` is a
+ * courier whose money is recorded by hand (a courier invoice). Set when it is connected, or chosen when it is added.
+ */
+export const COURIER_SERVICES = {
+  POSTEX: 'postex',
+  TCS: 'tcs',
+  OTHER: 'other'
+};
+
+/**
  * Kinds of party (subsidiary ledger). Every running-account contact is a party,
  * so all balances — who we owe and who owes us — live in one place.
  */

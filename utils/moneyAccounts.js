@@ -6,7 +6,7 @@ import ErrorResponse from './errorResponse.js';
 import { accountByCode, ensureChart, CODES } from './chartOfAccounts.js';
 import { accountBalance } from './ledger.js';
 import { userCan } from './permissions.js';
-import { ACCOUNT_TYPES, MONEY_KINDS, PARTNER_MONEY_PREFIX } from './constants.js';
+import { ACCOUNT_TYPES, MONEY_KINDS, PARTNER_MONEY_PREFIX, PARTY_TYPES } from './constants.js';
 
 /**
  * Money accounts — every real place the business's money sits (the shop's cash,
@@ -234,17 +234,14 @@ export const courierWalletFor = async (business, courier, userId) => {
 };
 
 /**
- * Every connected courier (a provider and a saved key) has its own wallet from the day it is connected, so its page,
- * receipts and Move money are there before the first payout. Fills in the ones made before this rule; safe to repeat.
+ * Every courier has its own wallet — connected or tracked by hand — so its page, receipts, courier invoices and Move
+ * money are there from the first day, and connecting an API later changes nothing about where the money goes. Fills in
+ * the couriers made before this rule; safe to repeat.
  */
 export const ensureCourierWallets = async (filter = {}) => {
   const have = await Account.distinct('courier', { courier: { $exists: true } });
   const missing = await Party.find({
-    $and: [
-      filter,
-      { 'integration.provider': { $exists: true }, 'integration.hasToken': true },
-      { _id: { $nin: have } }
-    ]
+    $and: [filter, { type: PARTY_TYPES.COURIER }, { _id: { $nin: have } }]
   });
   let made = 0;
   for (const party of missing) {

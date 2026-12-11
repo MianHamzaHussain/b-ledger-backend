@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { PARTY_TYPES } from '../utils/constants.js';
+import { COURIER_SERVICES, PARTY_TYPES } from '../utils/constants.js';
 
 const id = z.string().min(1, 'Required');
 
@@ -10,11 +10,20 @@ export const partyCreateSchema = z.object({
   type: z.enum(Object.values(PARTY_TYPES)),
   phone: z.string().trim().optional(),
   note: z.string().trim().optional(),
-  isActive: z.boolean().optional()
+  isActive: z.boolean().optional(),
+  // Courier only: whose receipts and statements its wallet takes. Ignored for any other type.
+  courierService: z.enum(Object.values(COURIER_SERVICES)).optional()
   // accountId is derived server-side for couriers — never accepted from the body.
 });
 
-export const partyUpdateSchema = partyCreateSchema.partial();
+// A courier's service is changed on its own route (it is also allowed with Integrations access), not here.
+export const partyUpdateSchema = partyCreateSchema.omit({ courierService: true }).partial();
+
+export const courierServiceSchema = z.object({
+  courierService: z.enum(Object.values(COURIER_SERVICES), {
+    error: 'Choose PostEx, TCS or Other'
+  })
+});
 
 /** A courier's connection to its service. The key only goes in — see the controller. */
 export const courierConnectionSchema = z.object({

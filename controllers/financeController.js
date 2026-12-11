@@ -20,6 +20,7 @@ import { cashbook, cashbookPage, moneySummary } from '../utils/cashbook.js';
 import { courierWalletParcels, courierWalletSummary } from '../utils/courierWalletStatement.js';
 import { inScope } from '../utils/scope.js';
 import { undoCourierInvoice } from '../utils/courierInvoice.js';
+import { courierServiceOf } from '../utils/couriers/service.js';
 import {
   importReceipt,
   listReceipts,
@@ -853,7 +854,7 @@ export const getCourierWallet = asyncHandler(async (req, res, next) => {
     data: {
       wallet: { _id: wallet._id, name: wallet.name, courier: wallet.courier },
       // Whose paper this wallet takes (PostEx's receipt or TCS's statement), so the page names its button right.
-      provider: courier ? providerOfCourier(courier) : null,
+      provider: courier ? courierServiceOf(courier) : null,
       inWallet: fromPaisa(out.walletPaisa),
       owed: fromPaisa(out.owedPaisa),
       charges: fromPaisa(out.pendingChargesPaisa),
@@ -1006,6 +1007,7 @@ export const getMoneySummary = asyncHandler(async (req, res, next) => {
       cash: fromPaisa(s.cashPaisa),
       bank: fromPaisa(s.bankPaisa),
       wallet: fromPaisa(s.walletPaisa),
+      courierHeld: fromPaisa(s.courierHeldPaisa),
       receivable: fromPaisa(s.receivablePaisa),
       payable: fromPaisa(s.payablePaisa),
       partnersHolding: fromPaisa(s.partnersHoldingPaisa),
@@ -1023,14 +1025,6 @@ const courierOf = async (req, next) => {
   return party;
 };
 
-/** Which courier's paper a courier party is for, by its connection or (tracked by hand) its name — or null when unknown. */
-const providerOfCourier = party => {
-  if (party.integration?.provider) return party.integration.provider;
-  if (/tcs/i.test(party.name || '')) return 'tcs';
-  if (/post\s*ex/i.test(party.name || '')) return 'postex';
-  return null;
-};
-
 /**
  * The PDF in the request body, read and checked — or an error saying what is wrong with it. A TCS statement or a PostEx
  * receipt is told apart by its own title, and one that does not belong to this courier is refused.
@@ -1046,7 +1040,15 @@ const fileOf = async (req, courier, next) => {
     return next(new ErrorResponse('This file could not be read as a PDF', 400));
   }
   const isTcs = isTcsStatement(items);
-  const forCourier = providerOfCourier(courier);
+  const forCourier = courierServiceOf(courier);
+  if (forCourier === 'other') {
+    return next(
+      new ErrorResponse(
+        "Receipts and statements are only read for PostEx and TCS. Record this courier's money with a courier invoice.",
+        400
+      )
+    );
+  }
   if (isTcs && forCourier === 'postex') {
     return next(new ErrorResponse("This is a TCS statement — open TCS's wallet to add it.", 400));
   }

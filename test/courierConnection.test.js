@@ -200,10 +200,12 @@ test('connecting from the Khata makes the courier its own wallet; saving again m
   assert.equal((await wallets()).length, 1);
 });
 
-test('a courier with no key yet gets no wallet', async () => {
+test('every courier has a wallet — even one saved with no key yet (and never two)', async () => {
   const party = await courier();
   await save(party, { provider: 'postex' });
-  assert.equal(await Account.countDocuments({ courier: party._id }), 0);
+  assert.equal(await Account.countDocuments({ courier: party._id }), 1);
+  await save(party, { provider: 'postex' });
+  assert.equal(await Account.countDocuments({ courier: party._id }), 1);
 });
 
 test('two accounts of one courier in a business get two wallets, told apart by name', async () => {

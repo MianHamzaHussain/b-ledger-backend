@@ -272,12 +272,16 @@ export const moneySummary = async (business, user) => {
     listMoneyAccounts(business, user),
     partyLedgerReport(business)
   ]);
-  const totalOf = kind =>
-    accounts.filter(a => a.kind === kind).reduce((sum, a) => sum + a.balancePaisa, 0);
+  const sumOf = list => list.reduce((sum, a) => sum + a.balancePaisa, 0);
+  // Money a courier holds for the shop can not be spent (resolveMoney refuses it), so it never counts as the shop's
+  // own wallet money — it is shown apart, as "with couriers".
+  const own = accounts.filter(a => !a.heldByCourier);
+  const totalOf = kind => sumOf(own.filter(a => a.kind === kind));
   return {
     cashPaisa: totalOf(MONEY_KINDS.CASH),
     bankPaisa: totalOf(MONEY_KINDS.BANK),
     walletPaisa: totalOf(MONEY_KINDS.WALLET),
+    courierHeldPaisa: sumOf(accounts.filter(a => a.heldByCourier)),
     receivablePaisa: parties.receivablePaisa,
     payablePaisa: parties.payablePaisa,
     partnersHoldingPaisa: partners.reduce((sum, p) => sum + Math.max(0, p.balancePaisa), 0),

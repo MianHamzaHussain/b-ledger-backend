@@ -29,15 +29,28 @@ export const createCourier = async ({ business, body, user }) => {
     type: PARTY_TYPES.COURIER,
     phone,
     note,
+    // A connected courier's service is its connection's; a hand-tracked one's is what the person chose (or nothing yet).
+    ...(provider || body.courierService ? { courierService: provider ?? body.courierService } : {}),
     createdBy: user.id
   });
-  if (!provider) return { party, addresses: [], needsPickup: false, walletMade: false };
+  if (!provider) {
+    // Tracked by hand still gets its wallet, so receipts, courier invoices and Move money work the same either way.
+    try {
+      await courierWalletFor(business, party, user.id);
+    } catch (err) {
+      await Account.deleteMany({ business, courier: party._id }).catch(() => {});
+      await Party.deleteOne({ _id: party._id }).catch(() => {});
+      throw err;
+    }
+    return { party, addresses: [], needsPickup: false, walletMade: true };
+  }
 
   let walletMade = false;
   try {
     const secret = credentials ? JSON.stringify(credentials) : token;
     const set = {
       'integration.provider': provider,
+      courierService: provider,
       'integration.tokenEnc': encryptSecret(secret),
       'integration.hasToken': true,
       'integration.autoConfirm': provider !== 'tcs',

@@ -97,7 +97,11 @@ export const saveConnection = asyncHandler(async (req, res) => {
   // (select:false), so rewriting the object would silently delete it.
   const set = { updatedBy: req.user.id, ...facts.set };
   const unset = { ...facts.unset };
-  if (provider) set['integration.provider'] = provider;
+  if (provider) {
+    set['integration.provider'] = provider;
+    // A connected courier's wallet takes that service's paper; what was chosen for a hand-tracked one is replaced.
+    set.courierService = provider;
+  }
   // A connection made from now on starts with automatic delivered / returned ON (two matching checks);
   // an existing one is not changed silently — an admin turns it on with one click.
   // TCS is new and not yet proven against the live service: it starts OFF and a person turns it on.
