@@ -13,6 +13,7 @@ import { fromPaisa } from './money.js';
 import { parseBusinessDate } from './pakistanDay.js';
 import { JOURNAL_SOURCES, ORDER_STATUS, PAYMENT_STATUS } from './constants.js';
 import logger from './logger.js';
+import { elsewhereReason, invoiceCover, moneyMissingReason } from './couriers/settledBy.js';
 
 /**
  * A PostEx receipt (CPR) added to the courier's wallet.
@@ -192,6 +193,9 @@ export const planReceipt = async ({ business, courier, receipt, wallet = null, c
   const touchesWallet = entry =>
     Boolean(wallet && entry?.lines.some(l => String(l.account) === String(wallet._id)));
 
+  // Parcels a courier invoice already recorded: this paper leaves them to the invoice (see couriers/settledBy.js).
+  const cover = await invoiceCover({ business, courier, orders });
+
   const ordersByTracking = new Map();
   for (const o of orders) {
     for (const t of trackingsOf(o)) {
@@ -218,6 +222,14 @@ export const planReceipt = async ({ business, courier, receipt, wallet = null, c
       alreadyPaisa: 0
     };
     const wait = reason => ({ ...base, outcome: 'pending', reason });
+    // A courier invoice already recorded this part: nothing is posted for it here, and any difference is shown in words.
+    const elsewhere = (order, inv) => ({
+      ...base,
+      order: order._id,
+      orderNumber: order.orderNumber,
+      outcome: 'elsewhere',
+      reason: elsewhereReason(inv, 'PostEx', 'PostEx', row.netPaisa)
+    });
 
     if (before.get(row.tracking)?.outcome === 'applied') {
       const done = before.get(row.tracking);
@@ -337,8 +349,10 @@ export const planReceipt = async ({ business, courier, receipt, wallet = null, c
             })
           });
         }
+        const inv = cover.of(order._id).cod;
+        if (inv) return inv.moneyMissing ? wait(moneyMissingReason(inv)) : elsewhere(order, inv);
         return wait(
-          'Already recorded as paid by a courier invoice (into your bank, not the wallet). PostEx paid it into the wallet — undo that invoice from the journal, then add this receipt again.'
+          'Already recorded as paid in B Ledger by something other than a PostEx receipt. Check it in Books, then add this receipt again.'
         );
       }
     } else if (order.status !== ORDER_STATUS.RETURNED) {
@@ -358,6 +372,9 @@ export const planReceipt = async ({ business, courier, receipt, wallet = null, c
           sets(entryId, now, { [chargeField.paisa]: charge, [chargeField.entry]: entryId })
       });
     }
+    // A charge a courier invoice already billed is its record — never moved onto the wallet a second time.
+    const billed = cover.of(order._id)[row.status === 'delivered' ? 'delivery' : 'return'];
+    if (billed) return elsewhere(order, billed);
     if (!onWallet) {
       to(R, had, courier._id);
       toWallet(-had);
@@ -414,7 +431,12 @@ export const planReceipt = async ({ business, courier, receipt, wallet = null, c
     willAddCount: willAdd.length,
     pendingCount: settled.filter(r => r.outcome === 'pending').length,
     ignoredCount: settled.filter(r => r.outcome === 'ignored').length,
-    addedBeforeCount: settled.filter(r => r.before).length
+    addedBeforeCount: settled.filter(r => r.before).length,
+    elsewhereCount: settled.filter(r => r.outcome === 'elsewhere').length,
+    elsewhereNetPaisa: sum(
+      r => r.netPaisa,
+      settled.filter(r => r.outcome === 'elsewhere')
+    )
   };
 
   const warnings = [];
@@ -425,6 +447,11 @@ export const planReceipt = async ({ business, courier, receipt, wallet = null, c
   if (receipt.merchant && norm(receipt.merchant) !== norm(biz?.name)) {
     warnings.push(
       `PostEx's merchant name is "${receipt.merchant}", this business is "${biz?.name}" — check you chose the right business.`
+    );
+  }
+  if (summary.elsewhereCount > 0 && summary.willAddCount > 0) {
+    warnings.push(
+      `${summary.elsewhereCount} parcel${summary.elsewhereCount === 1 ? ' was' : 's were'} recorded before by a courier invoice; the other ${summary.willAddCount} go into the wallet. If that invoice was this same payout, check those ${summary.willAddCount} before adding.`
     );
   }
   return {
@@ -725,7 +752,9 @@ export const presentPlan = (plan, receipt, entry = null) => ({
     willAddCount: plan.summary.willAddCount,
     pendingCount: plan.summary.pendingCount,
     ignoredCount: plan.summary.ignoredCount,
-    addedBeforeCount: plan.summary.addedBeforeCount
+    addedBeforeCount: plan.summary.addedBeforeCount,
+    elsewhereCount: plan.summary.elsewhereCount,
+    elsewhereNet: fromPaisa(plan.summary.elsewhereNetPaisa)
   },
   rows: plan.rows.map(r => ({
     tracking: r.tracking,

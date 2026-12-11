@@ -113,7 +113,7 @@ test('a parcel the old hourly job already paid is topped up by the difference on
   assert.equal(out.summary.alreadyInWalletPaisa, 379100);
 });
 
-test('a parcel paid by a manual courier invoice waits, with the reason', async () => {
+test('a parcel marked paid by something that is not a receipt or an invoice waits, without telling anyone to undo an invoice', async () => {
   const made = await deliveredParcel({ paid: false });
   const sale = await JournalEntry.findOne({ business: made.biz._id });
   await Order.updateOne(
@@ -123,7 +123,7 @@ test('a parcel paid by a manual courier invoice waits, with the reason', async (
   const before = await JournalEntry.countDocuments();
   const out = await add(made, receiptOf([DELIVERED_ROW()]));
   assert.equal(out.rows[0].outcome, 'pending');
-  assert.match(out.rows[0].reason, /courier invoice/);
+  assert.doesNotMatch(out.rows[0].reason, /undo that invoice/i);
   assert.equal(await JournalEntry.countDocuments(), before, 'nothing posted for it');
 });
 
@@ -471,4 +471,130 @@ test('the misc query reads "<reference>:owed,<reference>:cost" and refuses anyth
   for (const bad of ['PKG-1', 'PKG-1:maybe', ':owed', 'PKG-1:owed,']) {
     assert.equal(courierReceiptQuerySchema.safeParse({ ...base, misc: bad }).success, false, bad);
   }
+});
+
+// ---- A courier invoice already recorded the parcel: the receipt leaves it to the invoice ----
+import CourierInvoice from '../models/CourierInvoice.js';
+import { postEntry } from '../utils/ledger.js';
+
+/** The old way: an invoice entered the parcel's COD (and/or its charges) and the money went into the bank. */
+const invoiced = async (made, { received = 379100, cod = true, deliveryCharge } = {}) => {
+  const cash = await accountByCode(made.biz._id, CODES.CASH);
+  const R = await accountByCode(made.biz._id, CODES.COD_RECEIVABLE);
+  const lines = [];
+  if (received > 0) {
+    lines.push({ account: cash._id, debitPaisa: received });
+    lines.push({ account: R._id, party: made.courier._id, creditPaisa: received });
+  }
+  const entry =
+    received > 0
+      ? await postEntry({
+          business: made.biz._id,
+          date: new Date(),
+          memo: 'Invoice INV-9',
+          source: { kind: 'courier-invoice', ref: String(made.courier._id) },
+          lines,
+          userId: admin.id
+        })
+      : null;
+  await CourierInvoice.create({
+    business: made.biz._id,
+    courier: made.courier._id,
+    invoiceNumber: 'INV-9',
+    entry: entry?._id,
+    receivedPaisa: received,
+    expectedPaisa: 379100,
+    codOrders: cod ? [made.order._id] : [],
+    charges: deliveryCharge
+      ? [{ order: made.order._id, kind: 'delivery', amountPaisa: deliveryCharge }]
+      : [],
+    createdBy: admin.id
+  });
+  if (cod) {
+    await Order.updateOne(
+      { _id: made.order._id },
+      { $set: { paymentStatus: 'paid', courierSettlement: entry?._id } }
+    );
+  }
+  return entry;
+};
+
+test('a COD a courier invoice recorded is left to the invoice — nothing is posted, the difference is in words', async () => {
+  const made = await deliveredParcel({ paid: false });
+  await invoiced(made);
+  const entries = await JournalEntry.countDocuments();
+  const cashBefore = await bal(made.biz, CODES.CASH);
+  const out = await add(made, receiptOf([DELIVERED_ROW()]));
+
+  assert.equal(out.rows[0].outcome, 'elsewhere');
+  assert.match(out.rows[0].reason, /courier invoice INV-9 into/);
+  assert.match(out.rows[0].reason, /PostEx says Rs 3,631/);
+  assert.equal(await JournalEntry.countDocuments(), entries, 'nothing posted');
+  assert.equal(await walletBal(made.biz, made.courier), 0);
+  assert.equal(await bal(made.biz, CODES.CASH), cashBefore);
+  assert.equal((await Order.findById(made.order._id)).courierBooking.cprNumber, undefined);
+  assert.equal(out.summary.elsewhereCount, 1);
+});
+
+test('an invoice that marked a COD paid with no money recorded makes the receipt wait, and says what to do', async () => {
+  const made = await deliveredParcel({ paid: false });
+  await invoiced(made, { received: 0 });
+  const out = await add(made, receiptOf([DELIVERED_ROW()]));
+  assert.equal(out.rows[0].outcome, 'pending');
+  assert.match(out.rows[0].reason, /no money was recorded/);
+  assert.match(out.rows[0].reason, /Khata → Courier invoices/);
+});
+
+test('a return charge a courier invoice billed is never charged to the wallet a second time', async () => {
+  const made = await returnedParcelBilledOnInvoice();
+  const out = await add(made.made, receiptOf([row('CX-1001', 'returned')]));
+  assert.equal(out.rows[0].outcome, 'elsewhere');
+  assert.equal(await walletBal(made.made.biz, made.made.courier), 0, 'the wallet is not charged');
+  assert.equal(await JournalEntry.countDocuments({ 'source.kind': 'courier-receipt' }), 0);
+});
+
+async function returnedParcelBilledOnInvoice() {
+  const made = await deliveredParcel({ paid: false, record: RETURNED });
+  await Order.updateOne(
+    { _id: made.order._id },
+    { $set: { status: 'returned', returnChargePaisa: 20900 } }
+  );
+  await CourierInvoice.create({
+    business: made.biz._id,
+    courier: made.courier._id,
+    invoiceNumber: 'INV-R',
+    receivedPaisa: 0,
+    expectedPaisa: -20900,
+    charges: [{ order: made.order._id, kind: 'return', amountPaisa: 20900 }],
+    createdBy: admin.id
+  });
+  return { made };
+}
+
+test('a receipt whose every parcel an invoice recorded adds nothing: no entry, and adding it again changes nothing', async () => {
+  const made = await deliveredParcel({ paid: false });
+  await invoiced(made);
+  const receipt = receiptOf([DELIVERED_ROW()]);
+  const first = await add(made, receipt);
+  const again = await add(made, receipt);
+  assert.equal(first.entry, null);
+  assert.equal(again.entry, null);
+  assert.equal(await JournalEntry.countDocuments({ 'source.kind': 'courier-receipt' }), 0);
+  const doc = await CourierReceipt.findOne();
+  assert.equal(doc.rows[0].outcome, 'elsewhere');
+});
+
+test('a receipt of one invoiced parcel and one not in B Ledger adds nothing and does not warn', async () => {
+  const made = await deliveredParcel({ paid: false });
+  await invoiced(made);
+  const fresh = row('NOT-ON-INVOICE', 'returned');
+  const plan = await previewReceipt({
+    business: made.biz._id,
+    courier: made.courier,
+    receipt: receiptOf([DELIVERED_ROW(), fresh])
+  });
+  // The second parcel is not in B Ledger (ignored), so this receipt has one invoiced row and nothing to add.
+  assert.equal(plan.summary.elsewhereCount, 1);
+  assert.equal(plan.summary.willAddCount, 0);
+  assert.equal(plan.warnings.length, 0);
 });

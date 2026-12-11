@@ -17,6 +17,7 @@ import Account from '../models/Account.js';
 import JournalEntry from '../models/JournalEntry.js';
 import CourierPayment from '../models/CourierPayment.js';
 import PeriodLock from '../models/PeriodLock.js';
+import CourierInvoice from '../models/CourierInvoice.js';
 import { accountByCode, CODES } from '../utils/chartOfAccounts.js';
 import { accountBalance, postEntry, reverseEntry } from '../utils/ledger.js';
 import { createOrder, updateOrderStatus } from '../controllers/orderController.js';
@@ -546,6 +547,42 @@ test('S3 a parcel a courier invoice paid into a bank still waits with its own se
     { _id: id },
     { $set: { paymentStatus: 'paid', courierSettlement: invoice._id } }
   );
+  await CourierInvoice.create({
+    business: ctx.biz._id,
+    courier: ctx.courier._id,
+    invoiceNumber: 'INV-S3',
+    entry: invoice._id,
+    receivedPaisa: 576000,
+    expectedPaisa: 576000,
+    codOrders: [id],
+    createdBy: userId
+  });
+  const plan = await previewTcsStatement({
+    business: ctx.biz._id,
+    courier: await Party.findById(ctx.courier._id),
+    statement
+  });
+  // The invoice is the record: the statement adds nothing for this part and says so, naming where the money went.
+  const cod = plan.rows.find(r => r.tracking === cn && r.part === 'cod');
+  assert.equal(cod.outcome, 'elsewhere');
+  assert.match(cod.reason, /courier invoice INV-S3 into /);
+  assert.equal(plan.summary.elsewhereCount >= 1, true);
+});
+
+test('S3b an invoice that marked the COD paid with no money recorded makes the statement wait, in words', async () => {
+  const ctx = await setup();
+  const cn = rowOf('756');
+  const { id } = await place(ctx, 600000, { cn });
+  await Order.updateOne({ _id: id }, { $set: { paymentStatus: 'paid' } });
+  await CourierInvoice.create({
+    business: ctx.biz._id,
+    courier: ctx.courier._id,
+    invoiceNumber: 'INV-OLD',
+    receivedPaisa: 0,
+    expectedPaisa: 576000,
+    codOrders: [id],
+    createdBy: userId
+  });
   const plan = await previewTcsStatement({
     business: ctx.biz._id,
     courier: await Party.findById(ctx.courier._id),
@@ -553,7 +590,33 @@ test('S3 a parcel a courier invoice paid into a bank still waits with its own se
   });
   const cod = plan.rows.find(r => r.tracking === cn && r.part === 'cod');
   assert.equal(cod.outcome, 'pending');
-  assert.match(cod.reason, /Already recorded as paid by a courier invoice/);
+  assert.match(cod.reason, /no money was recorded/);
+});
+
+test('S3c a charge a courier invoice billed is never moved onto the wallet again', async () => {
+  const ctx = await setup();
+  const returnRow = statement.rows.find(r => r.status === 'return-to-origin');
+  const { id } = await place(ctx, 400000, { cn: returnRow.tracking, until: 'returned' });
+  await Order.updateOne({ _id: id }, { $set: { returnChargePaisa: 15000 } });
+  await CourierInvoice.create({
+    business: ctx.biz._id,
+    courier: ctx.courier._id,
+    invoiceNumber: 'INV-CH',
+    receivedPaisa: 0,
+    expectedPaisa: -15000,
+    charges: [{ order: id, kind: 'return', amountPaisa: 15000 }],
+    createdBy: userId
+  });
+  const before = await books(ctx);
+  const out = await importTcsStatement({
+    business: ctx.biz._id,
+    courier: await Party.findById(ctx.courier._id),
+    statement,
+    userId
+  });
+  const row = out.rows.find(r => r.tracking === returnRow.tracking && r.part === 'charge');
+  assert.equal(row.outcome, 'elsewhere');
+  assert.deepEqual(moved(before, await books(ctx)), {}, 'the wallet and the books did not move');
 });
 
 test('W1 the wallet tags a parcel recorded from TCS’s figures, and shows the statement number once a statement finishes it', async () => {

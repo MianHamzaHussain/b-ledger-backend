@@ -1126,8 +1126,11 @@ export const addCourierReceipt = asyncHandler(async (req, res, next) => {
       statementCharges: req.query.statementCharges,
       userId: req.user.id
     });
+    // Everything on the statement was already recorded by a courier invoice: nothing was added, which is not an error.
+    const nothingAdded =
+      !plan.entry && plan.summary.elsewhereCount > 0 && plan.summary.willAddCount === 0;
     return res
-      .status(201)
+      .status(nothingAdded ? 200 : 201)
       .json({ success: true, data: presentTcsPlan(plan, file.statement, plan.entry) });
   }
   const { receipt } = file;
@@ -1138,7 +1141,12 @@ export const addCourierReceipt = asyncHandler(async (req, res, next) => {
     userId: req.user.id,
     choices: req.query.misc
   });
-  res.status(201).json({ success: true, data: presentPlan(plan, receipt, plan.entry) });
+  // Everything on the receipt was already recorded by a courier invoice: nothing was added, which is not an error.
+  const nothingAdded =
+    !plan.entry && plan.summary.elsewhereCount > 0 && plan.summary.willAddCount === 0;
+  res
+    .status(nothingAdded ? 200 : 201)
+    .json({ success: true, data: presentPlan(plan, receipt, plan.entry) });
 });
 
 /**

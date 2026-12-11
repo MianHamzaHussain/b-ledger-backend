@@ -30,8 +30,15 @@ const RowSchema = new mongoose.Schema(
     /** What PostEx paid (+) or took (−) for this parcel. */
     netPaisa: { type: Number, required: true },
     order: { type: mongoose.Schema.ObjectId, ref: 'Order' },
-    /** applied: on the wallet · pending: waiting for a person · ignored: not a parcel of this business in B Ledger */
-    outcome: { type: String, enum: ['applied', 'pending', 'ignored'], required: true },
+    /**
+     * applied: on the wallet · pending: waiting for a person · ignored: not a parcel of this business in B Ledger ·
+     * elsewhere: a courier invoice already recorded it (nothing is posted for it here)
+     */
+    outcome: {
+      type: String,
+      enum: ['applied', 'pending', 'ignored', 'elsewhere'],
+      required: true
+    },
     /** How the parcel was settled: paid, topup, charge, moveCharge, chargeDiff (see utils/courierReceipts.js). */
     case: { type: String },
     reason: { type: String },
