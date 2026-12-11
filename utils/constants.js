@@ -293,5 +293,7 @@ export const ACCESS_KINDS = [
   'customer-export',
   'airway-bill',
   'airway-bills',
-  'parcel-preview'
+  'parcel-preview',
+  // A courier wallet's parcel list: each row names the customer.
+  'courier-wallet'
 ];

@@ -7,6 +7,7 @@ import {
   requirePermission
 } from '../middlewares/permissions.js';
 import { validate, validateQuery } from '../middlewares/validate.js';
+import { logAccess } from '../middlewares/logAccess.js';
 import {
   capitalSchema,
   expenseSchema,
@@ -535,6 +536,7 @@ router.get(
   '/courier-wallet/parcels',
   can('journal', 'read'),
   validateQuery(courierWalletParcelsQuerySchema),
+  logAccess('courier-wallet'),
   getCourierWalletParcels
 );
 

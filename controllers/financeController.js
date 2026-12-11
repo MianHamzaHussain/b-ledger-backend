@@ -872,8 +872,20 @@ export const getCourierWallet = asyncHandler(async (req, res, next) => {
       inWallet: fromPaisa(out.walletPaisa),
       owed: fromPaisa(out.owedPaisa),
       charges: fromPaisa(out.pendingChargesPaisa),
+      // Charges the courier has not billed yet — "about", from its own figure or this courier's usual one.
+      expectedCharges: fromPaisa(out.expectedChargesPaisa),
+      expectedChargesCount: out.expectedChargesCount,
+      expectedUnknownCount: out.expectedUnknownCount,
       willGet: fromPaisa(out.willGetPaisa),
+      willGetIsAbout: out.willGetIsAbout,
+      returning: { count: out.returning.count, about: fromPaisa(out.returning.aboutPaisa) },
       feeUnknown: out.feeUnknown,
+      feeUnknownAmount: fromPaisa(out.feeUnknownPaisa),
+      khata: {
+        owes: fromPaisa(out.khata.khataPaisa),
+        parcels: fromPaisa(out.khata.parcelsPaisa),
+        notOnParcels: fromPaisa(out.khata.notOnParcelsPaisa)
+      },
       awaitingReceipt: out.awaitingReceipt,
       counts: out.counts
     }

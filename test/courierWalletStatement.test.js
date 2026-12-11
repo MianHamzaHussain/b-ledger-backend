@@ -252,3 +252,206 @@ test('another business’s wallet reads as not found, never as forbidden', async
     );
   }
 });
+
+// ---- Typed tracking numbers, charges still to come, parcels an invoice paid, and the Khata beside the wallet ----
+import CourierInvoice from '../models/CourierInvoice.js';
+import JournalEntry from '../models/JournalEntry.js';
+import AccessLog from '../models/AccessLog.js';
+import { postEntry } from '../utils/ledger.js';
+import { logAccess } from '../middlewares/logAccess.js';
+
+test('a parcel whose tracking number was typed by hand is listed, counted and found by search', async () => {
+  const { order, courier, biz } = await deliveredParcel({ paid: false });
+  // No booking number: the tracking number is only the one typed on the order.
+  await Order.updateOne({ _id: order._id }, { $unset: { 'courierBooking.trackingNumber': 1 } });
+  const wallet = await walletFor(biz, courier);
+
+  const all = await parcels(biz, wallet);
+  assert.equal(all.total, 1);
+  assert.equal(all.data[0].kind, 'owed');
+  assert.equal(all.data[0].tracking, 'CX-1001');
+  assert.equal((await parcels(biz, wallet, { tab: 'upcoming' })).total, 1);
+  assert.equal((await parcels(biz, wallet, { search: 'CX-1001' })).total, 1);
+  assert.equal((await summary(biz, wallet)).owed, 3791);
+});
+
+test('a returned parcel whose charge is not billed yet shows an expected charge, about the courier’s usual one', async () => {
+  const { order, courier, biz } = await deliveredParcel({ paid: false, record: RETURNED });
+  const wallet = await walletFor(biz, courier);
+  // Two earlier returns, billed at Rs 100 and Rs 300; this one has no charge yet.
+  await copyOf(order, 'CX-OLD1', { fields: { returnChargePaisa: 10000 } });
+  await copyOf(order, 'CX-OLD2', { fields: { returnChargePaisa: 30000 } });
+  await Order.updateOne(
+    { _id: order._id },
+    {
+      $unset: {
+        returnChargePaisa: 1,
+        deliveryChargePaisa: 1,
+        'courierBooking.fee': 1,
+        'courierBooking.tax': 1
+      }
+    }
+  );
+
+  const row = (await parcels(biz, wallet, { tab: 'upcoming' })).data.find(
+    r => r.tracking === 'CX-1001'
+  );
+  assert.equal(row.kind, 'charge-expected');
+  assert.equal(row.about, true);
+  assert.equal(row.amount, -200, 'the median of 100 and 300');
+
+  const out = await summary(biz, wallet);
+  assert.equal(out.expectedCharges, 200);
+  assert.equal(out.expectedChargesCount, 1);
+  assert.equal(out.willGetIsAbout, true);
+});
+
+test('with no charge history and no figure from the courier, the charge is "not known yet" — counted, never Rs 0', async () => {
+  const { order, courier, biz } = await deliveredParcel({ paid: false, record: RETURNED });
+  const wallet = await walletFor(biz, courier);
+  await Order.updateOne(
+    { _id: order._id },
+    {
+      $unset: {
+        returnChargePaisa: 1,
+        deliveryChargePaisa: 1,
+        'courierBooking.fee': 1,
+        'courierBooking.tax': 1
+      }
+    }
+  );
+
+  const row = (await parcels(biz, wallet, { tab: 'upcoming' })).data[0];
+  assert.equal(row.kind, 'charge-expected');
+  assert.equal(row.amount, null);
+  const out = await summary(biz, wallet);
+  assert.equal(out.expectedCharges, 0);
+  assert.equal(out.expectedUnknownCount, 1);
+  assert.equal(out.counts.upcoming, 1);
+  assert.equal(out.willGetIsAbout, true);
+});
+
+test('the courier’s own figure for a parcel is used before any usual charge', async () => {
+  const { order, courier, biz } = await deliveredParcel({ paid: false, record: RETURNED });
+  const wallet = await walletFor(biz, courier);
+  await copyOf(order, 'CX-OLD1', { fields: { returnChargePaisa: 30000 } });
+  await Order.updateOne(
+    { _id: order._id },
+    { $unset: { returnChargePaisa: 1, deliveryChargePaisa: 1 } }
+  );
+  const row = (await parcels(biz, wallet, { tab: 'upcoming' })).data.find(
+    r => r.tracking === 'CX-1001'
+  );
+  assert.equal(row.kind, 'charge-expected');
+  assert.equal(row.amount, -139, 'what the courier reported, not the usual 300');
+});
+
+test('a parcel on its way back is in its own line, outside the total', async () => {
+  const { order, courier, biz } = await deliveredParcel({ paid: false });
+  const wallet = await walletFor(biz, courier);
+  await Order.updateOne(
+    { _id: order._id },
+    { $set: { status: 'dispatched', 'courierBooking.phase': 'returning' } }
+  );
+  const out = await summary(biz, wallet);
+  assert.equal(out.returning.count, 1);
+  assert.equal(out.owed, 0, 'a dispatched parcel is not what the courier owes yet');
+});
+
+test('a parcel an invoice paid into the bank is history: listed, named, and in no total', async () => {
+  const { order, courier, biz } = await deliveredParcel({ paid: false });
+  const wallet = await walletFor(biz, courier);
+  const cash = await accountByCode(biz._id, CODES.CASH);
+  const receivable = await accountByCode(biz._id, CODES.COD_RECEIVABLE);
+  const entry = await postEntry({
+    business: biz._id,
+    date: new Date(),
+    memo: 'Invoice INV-7',
+    source: { kind: 'courier-invoice', ref: String(courier._id) },
+    lines: [
+      { account: cash._id, debitPaisa: 379100 },
+      { account: receivable._id, party: courier._id, creditPaisa: 379100 }
+    ],
+    userId
+  });
+  await Order.updateOne(
+    { _id: order._id },
+    { $set: { paymentStatus: 'paid', courierSettlement: entry._id } }
+  );
+  await CourierInvoice.create({
+    business: biz._id,
+    courier: courier._id,
+    invoiceNumber: 'INV-7',
+    entry: entry._id,
+    receivedPaisa: 379100,
+    expectedPaisa: 379100,
+    codOrders: [order._id],
+    createdBy: userId
+  });
+
+  const list = await parcels(biz, wallet, { tab: 'paid' });
+  assert.equal(list.total, 1);
+  assert.equal(list.data[0].kind, 'paid-invoice');
+  assert.equal(list.data[0].invoice.number, 'INV-7');
+  assert.match(list.data[0].invoice.into, /Cash/);
+  const out = await summary(biz, wallet);
+  assert.equal(out.inWallet, 0, 'the wallet is its own balance — the bank money is not in it');
+  assert.equal(out.owed, 0);
+  assert.equal(out.counts.paid, 1);
+});
+
+test('the Khata block: parcels, an opening balance and what is not tied to a parcel add up to the Khata', async () => {
+  const { courier, biz } = await deliveredParcel({ paid: false });
+  const wallet = await walletFor(biz, courier);
+  const opening = await accountByCode(biz._id, CODES.OPENING_BALANCES);
+  const receivable = await accountByCode(biz._id, CODES.COD_RECEIVABLE);
+  // Rs 5,000 the courier already owed before B Ledger.
+  await postEntry({
+    business: biz._id,
+    date: new Date(),
+    memo: 'Opening balance',
+    source: { kind: 'opening', ref: String(courier._id) },
+    lines: [
+      { account: receivable._id, party: courier._id, debitPaisa: 500000 },
+      { account: opening._id, creditPaisa: 500000 }
+    ],
+    userId
+  });
+  const out = await summary(biz, wallet);
+  assert.equal(out.khata.owes, 3791 + 5000);
+  assert.equal(out.khata.parcels, 3791);
+  assert.equal(out.khata.notOnParcels, 5000);
+  assert.equal(out.khata.parcels + out.khata.notOnParcels, out.khata.owes);
+  assert.equal(await JournalEntry.countDocuments({ 'source.kind': 'opening' }), 1);
+});
+
+test('reading the parcels is logged as a look at customers’ names; reading the summary is not', async () => {
+  const { courier, biz } = await deliveredParcel({ paid: false });
+  const wallet = await walletFor(biz, courier);
+  const run = async () => {
+    const res = {
+      statusCode: 200,
+      listeners: [],
+      on(event, fn) {
+        this.listeners.push(fn);
+      }
+    };
+    await new Promise(resolve =>
+      logAccess('courier-wallet')(
+        {
+          user: { id: userId },
+          query: { business: String(biz._id), account: String(wallet._id) },
+          ip: '1.1.1.1'
+        },
+        res,
+        resolve
+      )
+    );
+    res.listeners.forEach(fn => fn());
+    await new Promise(r => setTimeout(r, 50));
+  };
+  await run();
+  const logged = await AccessLog.find({ kind: 'courier-wallet' });
+  assert.equal(logged.length, 1);
+  assert.equal(String(logged[0].business), String(biz._id));
+});

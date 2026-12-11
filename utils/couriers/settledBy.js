@@ -67,6 +67,7 @@ export const invoiceCover = async ({ business, courier, orders }) => {
       }
       return {
         number: inv.invoiceNumber ?? null,
+        date: inv.invoiceDate ?? inv.createdAt ?? null,
         into: names.size ? [...names].join(', ') : null,
         expectedPaisa: inv.expectedPaisa ?? 0,
         receivedPaisa: inv.receivedPaisa ?? 0,
