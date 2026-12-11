@@ -282,6 +282,8 @@ export const planTcsStatement = async ({
       Order.find({
         business,
         courier: courier._id,
+        // A taken-back order never happened, so it is not the parcel on the paper (the order entered again is).
+        status: { $ne: ORDER_STATUS.VOIDED },
         $or: [
           { 'courierBooking.trackingNumber': { $in: trackings } },
           { trackingId: { $in: trackings } }

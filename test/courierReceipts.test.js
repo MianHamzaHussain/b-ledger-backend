@@ -644,3 +644,45 @@ test('an invoice the courier paid short is still the record: the receipt does no
   const out = await add(made, receiptOf([DELIVERED_ROW()]));
   assert.equal(out.rows[0].outcome, 'elsewhere');
 });
+
+// ---- A taken-back order is not a parcel: the order entered again in its place is ----
+import mongoose from 'mongoose';
+
+/** The same parcel as a taken-back (voided) order — what is left behind when an order entered by mistake is taken back. */
+const voidedCopy = async order => {
+  const doc = (await Order.findById(order._id)).toObject();
+  delete doc.clientRef;
+  await Order.collection.insertOne({
+    ...doc,
+    _id: new mongoose.Types.ObjectId(),
+    orderNumber: '9999',
+    status: 'voided'
+  });
+};
+
+test('a taken-back order and the order entered again share a tracking number: the receipt takes the real one', async () => {
+  const made = await deliveredParcel({ paid: false, record: RETURNED });
+  await Order.updateOne({ _id: made.order._id }, { $unset: { returnChargePaisa: 1 } });
+  await voidedCopy(made.order);
+
+  const out = await add(made, receiptOf([row('CX-1001', 'returned')]));
+  assert.equal(out.rows[0].outcome, 'applied', 'not "two orders carry this tracking number"');
+  assert.equal(String(out.rows[0].order), String(made.order._id));
+  assert.equal(
+    await walletBal(made.biz, made.courier),
+    -20900,
+    'the return charge is on the wallet'
+  );
+});
+
+test('a tracking number that only a taken-back order carries is not in B Ledger — never stuck waiting', async () => {
+  const made = await deliveredParcel({ paid: false, record: RETURNED });
+  await Order.updateOne({ _id: made.order._id }, { $set: { status: 'voided' } });
+  const plan = await previewReceipt({
+    business: made.biz._id,
+    courier: made.courier,
+    receipt: receiptOf([row('CX-1001', 'returned'), row('CX-OTHER', 'returned')])
+  }).catch(err => err);
+  // Only taken-back and unknown parcels: the receipt belongs to no live order of this business, so it is refused in words.
+  assert.match(String(plan.message), /None of these parcels belong to/);
+});
