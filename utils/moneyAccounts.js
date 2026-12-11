@@ -144,6 +144,7 @@ export const listMoneyAccounts = async (business, user, { includeClosed = false 
       code: a.code,
       isActive: a.isActive,
       heldByCourier: Boolean(a.heldByCourier),
+      ...(a.courier ? { courier: a.courier } : {}),
       balancePaisa: await accountBalance(business, a._id)
     }))
   );
