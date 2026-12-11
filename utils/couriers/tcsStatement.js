@@ -1,4 +1,37 @@
 import { amountToPaisa, pdfTextItems } from './postexReceipt.js';
+import { limitProblems, paperWords } from './problems.js';
+
+// TCS's own words for a total that could not be read (a code key never reaches a person).
+const STATEMENT_LABELS = {
+  shippingPaisa: 'Shipping Charges',
+  osaPaisa: 'OSA',
+  handlingPaisa: 'Handling',
+  otherChargesPaisa: 'Other Charges',
+  priceAdjustmentPaisa: 'Price Adjustment',
+  fuelPaisa: 'Fuel Surcharge',
+  notificationPaisa: 'Notification Charges',
+  netShippingPaisa: 'Net Shipping Charges',
+  salesTaxPaisa: 'Sales Tax',
+  codCollectedPaisa: 'COD Collected Amount',
+  codPaisa: 'Total COD Amount',
+  returnCodPaisa: 'Return COD Amount',
+  preSchedulePaisa: 'Pre Schedule Payment Adj',
+  gstWhPaisa: 'GST WH',
+  itWhPaisa: 'IT WH',
+  extraWhPaisa: 'Addl.Non Filer IT WH',
+  othersDeductionsPaisa: 'Others Deductions',
+  arrearsPaisa: 'Arrears',
+  netPayablePaisa: 'Net Payable',
+  invoicePaisa: 'Total Invoice Amount',
+  insurancePaisa: 'Insurance'
+};
+const ROW_LABELS = {
+  cod: 'COD',
+  shipping: 'shipping',
+  it: 'income tax',
+  addl: 'extra tax',
+  net: 'net'
+};
 
 /**
  * Reading a TCS "Payment Detail" statement — the PDF TCS's ENVIO portal gives for each month's payouts. It is the only record
@@ -177,7 +210,9 @@ export const parseTcsStatement = items => {
   };
   for (const [name, value] of Object.entries(totals)) {
     if (value === null)
-      problems.push(`The statement's "${name.replace(/Paisa$/, '')}" figure could not be read`);
+      problems.push(
+        `The statement's "${paperWords(STATEMENT_LABELS, name)}" line could not be read`
+      );
   }
 
   // One row per "Sr. #" on a page: its stretch of x is everything up to the next row's.
@@ -234,7 +269,9 @@ export const parseTcsStatement = items => {
     }
     const missing = ['cod', 'shipping', 'it', 'addl', 'net'].filter(k => r[k] === null);
     if (missing.length) {
-      problems.push(`Row ${where}: could not read ${missing.join(', ')}`);
+      problems.push(
+        `Row ${where}: could not read ${missing.map(k => paperWords(ROW_LABELS, k)).join(', ')}`
+      );
       continue;
     }
     clean.push({
@@ -331,7 +368,7 @@ export const parseTcsStatement = items => {
     seen.add(key);
   }
 
-  if (problems.length) return { statement: null, problems };
+  if (problems.length) return { statement: null, problems: limitProblems(problems) };
 
   // What TCS charged that belongs to no parcel (its notification charge, its rounding): the invoice less the parcels' own.
   const rowChargesPaisa = clean.reduce(

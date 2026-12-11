@@ -48,7 +48,7 @@ const errorHandler = (err, req, res, next) => {
 
   res.status(statusCode).json({
     success: false,
-    error: error.message || 'Server Error'
+    error: error.errors ?? (error.message || 'Server Error')
   });
 };
 

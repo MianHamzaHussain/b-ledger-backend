@@ -8,6 +8,31 @@
  * receipt. Anything that does not add up is refused, never half-read: a layout change shows up as a refusal.
  */
 
+import { limitProblems, paperWords } from './problems.js';
+
+// The receipt's own words for what a person is told could not be read (a code key never reaches a person).
+const RECEIPT_LABELS = {
+  netPaisa: 'Net Total',
+  shippingPaisa: 'Shipping Charges',
+  gstPaisa: 'GST',
+  deductionPaisa: 'Deduction (4%)',
+  upfrontChargesPaisa: 'Upfront Charges',
+  carryForwardPaisa: 'Carry Forward',
+  miscellaneousPaisa: 'Miscellaneous',
+  adjustmentPaisa: 'Adjustment(s)',
+  codPaisa: 'Total',
+  delivered: 'Delivered',
+  returned: 'Returned'
+};
+const ROW_LABELS = {
+  status: 'status',
+  codPaisa: 'COD',
+  shippingPaisa: 'shipping',
+  gstPaisa: 'GST',
+  deductionPaisa: 'deduction',
+  netPaisa: 'net'
+};
+
 /** "13,171.75" → 1317175, "(268.25)" → -26825. Amounts are read as text, so no rounding ever happens. */
 export const amountToPaisa = text => {
   const raw = String(text ?? '').trim();
@@ -100,7 +125,7 @@ export const parsePostexReceipt = items => {
   };
   for (const [name, value] of Object.entries(totals)) {
     if (value === null || Number.isNaN(value))
-      problems.push(`The receipt's "${name}" figure could not be read`);
+      problems.push(`The receipt's "${paperWords(RECEIPT_LABELS, name)}" line could not be read`);
   }
 
   // One row per tracking number: everything printed on that row's band of the same page. A number only counts as
@@ -148,7 +173,9 @@ export const parsePostexReceipt = items => {
       'netPaisa'
     ].filter(k => r[k] === null);
     if (missing.length) {
-      problems.push(`Parcel ${r.tracking}: could not read ${missing.join(', ')}`);
+      problems.push(
+        `Parcel ${r.tracking}: could not read ${missing.map(k => paperWords(ROW_LABELS, k)).join(', ')}`
+      );
       continue;
     }
     const charges = r.shippingPaisa + r.gstPaisa + r.upfrontChargesPaisa;
@@ -196,7 +223,7 @@ export const parsePostexReceipt = items => {
       );
   }
 
-  if (problems.length) return { receipt: null, problems };
+  if (problems.length) return { receipt: null, problems: limitProblems(problems) };
   return {
     receipt: {
       cprNumber,
