@@ -67,6 +67,14 @@ const walletBal = async (biz, courier) => {
 };
 const add = (made, receipt) =>
   importReceipt({ business: made.biz._id, courier: made.courier, receipt, userId: admin.id });
+const add2 = (made, receipt, choices) =>
+  importReceipt({
+    business: made.biz._id,
+    courier: made.courier,
+    receipt,
+    userId: admin.id,
+    choices
+  });
 
 test('an unpaid delivered parcel is paid with PostEx figure; the rest is booked as charges', async () => {
   const made = await deliveredParcel({ paid: false });
@@ -335,4 +343,131 @@ test('a failure after the money is posted undoes it, so adding the receipt again
 
   await add(made, receipt);
   assert.equal(await walletBal(made.biz, made.courier), 363100, 'once, not twice');
+});
+
+// ---- Miscellaneous: lines PostEx took off the payout that are not parcels. A person says what each is. ----
+const MISC = (amountPaisa = 50000) => ({
+  ref: 'PKG-TEST0001',
+  description: 'Deduction against CN #22452570010206',
+  cn: '22452570010206',
+  amountPaisa
+});
+const withMisc = (receipt, lines = [MISC()]) => ({
+  ...receipt,
+  miscellaneous: lines,
+  totals: {
+    ...receipt.totals,
+    netPaisa: receipt.totals.netPaisa - lines.reduce((t, l) => t + l.amountPaisa, 0)
+  }
+});
+
+test('Miscellaneous "owed": the wallet pays it and PostEx still owes it back on the courier account', async () => {
+  const made = await deliveredParcel({ paid: false });
+  const out = await add2(made, withMisc(receiptOf([DELIVERED_ROW()])), { 'PKG-TEST0001': 'owed' });
+  // The parcel's 3,631.00 less Rs 500 taken off.
+  assert.equal(await walletBal(made.biz, made.courier), 363100 - 50000);
+  // The parcel cleared what PostEx owed (0); the Rs 500 is now owed back by PostEx.
+  assert.equal(await bal(made.biz, CODES.COD_RECEIVABLE), 50000);
+  assert.equal(out.summary.miscellaneousPaisa, 50000);
+  const doc = await CourierReceipt.findOne();
+  assert.equal(doc.miscellaneous[0].choice, 'owed');
+  assert.ok(doc.miscellaneous[0].entry);
+});
+
+test('Miscellaneous "cost": the wallet pays it and it is a delivery cost', async () => {
+  const made = await deliveredParcel({ paid: false });
+  const before = await bal(made.biz, CODES.DELIVERY_CHARGES);
+  await add2(made, withMisc(receiptOf([DELIVERED_ROW()])), { 'PKG-TEST0001': 'cost' });
+  assert.equal(await walletBal(made.biz, made.courier), 363100 - 50000);
+  assert.equal(await bal(made.biz, CODES.DELIVERY_CHARGES), before + 16000 + 50000);
+  assert.equal(await bal(made.biz, CODES.COD_RECEIVABLE), 0);
+});
+
+test('Miscellaneous with no choice is refused and nothing is posted or claimed', async () => {
+  const made = await deliveredParcel({ paid: false });
+  const entries = await JournalEntry.countDocuments();
+  await assert.rejects(
+    add2(made, withMisc(receiptOf([DELIVERED_ROW()])), {}),
+    /Say what each Miscellaneous line is/
+  );
+  assert.equal(await JournalEntry.countDocuments(), entries);
+  assert.equal((await Order.findById(made.order._id)).courierBooking.cprNumber, undefined);
+  // The preview needs no choice, and says what will come off.
+  const plan = await previewReceipt({
+    business: made.biz._id,
+    courier: made.courier,
+    receipt: withMisc(receiptOf([DELIVERED_ROW()]))
+  });
+  assert.equal(plan.miscellaneous.length, 1);
+  assert.equal(plan.miscellaneous[0].choice, null);
+});
+
+test('a choice for a line that is not on the receipt is refused', async () => {
+  const made = await deliveredParcel({ paid: false });
+  await assert.rejects(
+    add2(made, withMisc(receiptOf([DELIVERED_ROW()])), {
+      'PKG-TEST0001': 'owed',
+      'PKG-NOPE': 'cost'
+    }),
+    /not on this receipt/
+  );
+});
+
+test('adding the same receipt again never books a Miscellaneous line twice', async () => {
+  const made = await deliveredParcel({ paid: false });
+  const receipt = withMisc(receiptOf([DELIVERED_ROW()]));
+  await add2(made, receipt, { 'PKG-TEST0001': 'owed' });
+  const entries = await JournalEntry.countDocuments();
+  await add2(made, receipt, { 'PKG-TEST0001': 'cost' }); // a different choice the second time changes nothing
+  assert.equal(await JournalEntry.countDocuments(), entries);
+  assert.equal(await walletBal(made.biz, made.courier), 363100 - 50000);
+  assert.equal((await CourierReceipt.findOne()).miscellaneous[0].choice, 'owed');
+});
+
+test('reversing the receipt in Books opens the Miscellaneous line again, and asks again', async () => {
+  const made = await deliveredParcel({ paid: false });
+  const receipt = withMisc(receiptOf([DELIVERED_ROW()]));
+  const out = await add2(made, receipt, { 'PKG-TEST0001': 'owed' });
+  await runHandler(reverseJournalEntry, { user: admin, resource: out.entry, body: {} });
+  const doc = await CourierReceipt.findOne();
+  assert.equal(doc.miscellaneous[0].entry, undefined);
+  assert.equal(doc.miscellaneous[0].choice, undefined);
+  assert.equal(await walletBal(made.biz, made.courier), 0);
+  await assert.rejects(add2(made, receipt, {}), /Say what each Miscellaneous line is/);
+  await add2(made, receipt, { 'PKG-TEST0001': 'cost' });
+  assert.equal(await walletBal(made.biz, made.courier), 363100 - 50000);
+});
+
+test('a receipt of only parcels that are not in B Ledger is still refused, even with a Miscellaneous choice', async () => {
+  const made = await deliveredParcel({ paid: false });
+  const stranger = receiptOf([row('ZZ-9999', 'delivered', { cod: 100000 })]);
+  await assert.rejects(
+    add2(made, withMisc(stranger), { 'PKG-TEST0001': 'owed' }),
+    /None of these parcels belong to/
+  );
+});
+
+test('the screen gets the Miscellaneous line in rupees, with the order it names', async () => {
+  const made = await deliveredParcel({ paid: false });
+  await Order.updateOne({ _id: made.order._id }, { $set: { trackingId: '22452570010206' } });
+  const receipt = withMisc(receiptOf([DELIVERED_ROW()]));
+  const plan = await previewReceipt({ business: made.biz._id, courier: made.courier, receipt });
+  const shown = presentPlan(plan, receipt).miscellaneous[0];
+  assert.equal(shown.amount, 500);
+  assert.equal(shown.orderNumber, made.order.orderNumber);
+  assert.equal(shown.posted, false);
+});
+
+import { courierReceiptQuerySchema } from '../schemas/finance.js';
+
+test('the misc query reads "<reference>:owed,<reference>:cost" and refuses anything else', () => {
+  const base = { business: oid().toString(), courier: oid().toString() };
+  assert.deepEqual(courierReceiptQuerySchema.parse(base).misc, {});
+  assert.deepEqual(
+    courierReceiptQuerySchema.parse({ ...base, misc: 'PKG-1:owed,PKG-2:cost' }).misc,
+    { 'PKG-1': 'owed', 'PKG-2': 'cost' }
+  );
+  for (const bad of ['PKG-1', 'PKG-1:maybe', ':owed', 'PKG-1:owed,']) {
+    assert.equal(courierReceiptQuerySchema.safeParse({ ...base, misc: bad }).success, false, bad);
+  }
 });

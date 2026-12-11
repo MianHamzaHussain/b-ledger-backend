@@ -217,5 +217,28 @@ export const courierReceiptQuerySchema = z.object({
   statementCharges: z
     .enum(['true', 'false'])
     .default('false')
-    .transform(v => v === 'true')
+    .transform(v => v === 'true'),
+  // PostEx only: what each Miscellaneous line is, as `<reference>:owed,<reference>:cost`. No default — a person decides.
+  misc: z
+    .string()
+    .max(2000)
+    .optional()
+    .transform((value, ctx) => {
+      if (!value) return {};
+      const choices = {};
+      for (const part of value.split(',')) {
+        const at = part.lastIndexOf(':');
+        const ref = part.slice(0, at).trim();
+        const choice = part.slice(at + 1).trim();
+        if (at < 1 || !ref || !['owed', 'cost'].includes(choice)) {
+          ctx.addIssue({
+            code: 'custom',
+            message: 'Say what each Miscellaneous line is: "owed" or "cost"'
+          });
+          return z.NEVER;
+        }
+        choices[ref] = choice;
+      }
+      return choices;
+    })
 });

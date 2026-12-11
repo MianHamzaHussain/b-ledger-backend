@@ -100,6 +100,61 @@ const summaryValue = (items, label, { column = 'amount' } = {}) => {
 };
 
 /**
+ * The "Miscellaneous" table (printed after the parcels, on whichever page it lands): `Sr. No · Ref Number · Description ·
+ * Price`, then a line holding only the total. Each row is one line PostEx took off the payout that is not a parcel.
+ * What it is (a COD taken back, a claim, a penalty…) is NOT on the paper, so the reader only reads it; a person decides.
+ */
+const readMiscellaneous = words => {
+  const tag = words.find(i => i.str.trim() === 'Miscellaneous' && i.x < 100);
+  if (!tag) return { rows: [], total: null };
+  const onPage = words.filter(i => i.page === tag.page);
+  const header = onPage.find(i => i.str.trim() === 'Ref Number' && i.y < tag.y && i.y > tag.y - 40);
+  if (!header) return { rows: [], total: null };
+  // One line per y (within a few points), top to bottom, below the header.
+  const lines = [];
+  for (const i of onPage.filter(i => i.y < header.y - 3).sort((a, b) => b.y - a.y)) {
+    const line = lines.find(l => Math.abs(l.y - i.y) <= 3);
+    if (line) line.items.push(i);
+    else lines.push({ y: i.y, items: [i] });
+  }
+  const rows = [];
+  let total = null;
+  for (const line of lines) {
+    const text = line.items.map(i => i.str.trim()).join(' ');
+    if (/^(Developed by|Note:)/.test(text)) break;
+    const sr = line.items.find(i => i.x < 60 && /^\d{1,3}$/.test(i.str.trim()));
+    const amount = line.items.filter(i => i.x >= 520).sort((a, b) => b.x - a.x)[0];
+    if (!sr) {
+      // A line of only an amount is the table's total; anything else under a row is its description running on.
+      if (amount && line.items.every(i => i.x >= 520)) {
+        total = amountToPaisa(amount.str);
+        break;
+      }
+      const last = rows[rows.length - 1];
+      const more = line.items
+        .filter(i => i.x >= 230 && i.x < 520)
+        .map(i => i.str.trim())
+        .join(' ');
+      if (last && more) last.description = `${last.description} ${more}`.trim();
+      continue;
+    }
+    const ref = line.items
+      .filter(i => i.x >= 85 && i.x < 230)
+      .sort((a, b) => a.x - b.x)
+      .map(i => i.str.trim())
+      .join('');
+    const description = line.items
+      .filter(i => i.x >= 230 && i.x < 520)
+      .sort((a, b) => a.x - b.x)
+      .map(i => i.str.trim())
+      .join(' ');
+    rows.push({ ref, description, amountPaisa: amount ? amountToPaisa(amount.str) : null });
+  }
+  for (const r of rows) r.cn = /CN\s*#?\s*(\d{10,16})/.exec(r.description)?.[1] ?? null;
+  return { rows, total };
+};
+
+/**
  * Text items `{ page, x, y, str }` → `{ receipt, problems }`. `receipt` is null when anything does not add up;
  * `problems` then says what, in plain words.
  */
@@ -230,7 +285,27 @@ export const parsePostexReceipt = items => {
       );
     }
   };
-  check('Net total', sum('netPaisa'), totals.netPaisa);
+  // PostEx's Net Total is what the parcels paid less the Miscellaneous lines it took off.
+  const misc = readMiscellaneous(words);
+  const miscSum = misc.rows.reduce((t, r) => t + (r.amountPaisa ?? 0), 0);
+  const miscPrinted = Math.abs(totals.miscellaneousPaisa ?? 0);
+  if (miscPrinted && !misc.rows.length) {
+    problems.push('The Miscellaneous lines could not be read');
+  } else if (misc.rows.some(r => !r.ref || r.amountPaisa === null || r.amountPaisa <= 0)) {
+    problems.push('A Miscellaneous line could not be read (its reference or amount)');
+  } else {
+    if (miscSum !== miscPrinted)
+      problems.push(
+        `Miscellaneous: the lines add up to ${miscSum / 100}, the receipt says ${miscPrinted / 100}`
+      );
+    if (misc.total !== null && misc.total !== miscSum)
+      problems.push(
+        `Miscellaneous: the lines add up to ${miscSum / 100}, their own total says ${misc.total / 100}`
+      );
+    if (new Set(misc.rows.map(r => r.ref)).size !== misc.rows.length)
+      problems.push('A Miscellaneous reference appears twice');
+  }
+  check('Net total', sum('netPaisa') - miscSum, totals.netPaisa);
   check('Shipping charges', sum('shippingPaisa'), totals.shippingPaisa);
   check('GST', sum('gstPaisa'), totals.gstPaisa);
   if (layout === 'new') {
@@ -252,7 +327,6 @@ export const parsePostexReceipt = items => {
   // Lines this import does not handle yet are refused rather than guessed at.
   for (const [key, label] of [
     ['carryForwardPaisa', 'Carry forward'],
-    ['miscellaneousPaisa', 'Miscellaneous'],
     ['adjustmentPaisa', 'Adjustment(s)'],
     ['upfrontChargesPaisa', 'Upfront charges']
   ]) {
@@ -268,11 +342,14 @@ export const parsePostexReceipt = items => {
       cprNumber,
       cprDate,
       merchant: merchant ?? null,
+      layout,
+      miscellaneous: misc.rows,
       totals: {
         netPaisa: totals.netPaisa,
         codPaisa: totals.codPaisa,
         shippingPaisa: Math.abs(totals.shippingPaisa),
         gstPaisa: Math.abs(totals.gstPaisa),
+        ...(miscSum ? { miscellaneousPaisa: miscSum } : {}),
         deductionPaisa:
           layout === 'new'
             ? Math.abs(totals.whIncomeTaxPaisa) + Math.abs(totals.whSalesTaxPaisa)

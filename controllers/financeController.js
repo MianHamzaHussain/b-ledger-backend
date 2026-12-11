@@ -1083,7 +1083,12 @@ export const previewCourierReceipt = asyncHandler(async (req, res, next) => {
     return res.status(200).json({ success: true, data: presentTcsPlan(plan, file.statement) });
   }
   const { receipt } = file;
-  const plan = await previewReceipt({ business: req.query.business, courier, receipt });
+  const plan = await previewReceipt({
+    business: req.query.business,
+    courier,
+    receipt,
+    choices: req.query.misc
+  });
   res.status(200).json({ success: true, data: presentPlan(plan, receipt) });
 });
 
@@ -1114,7 +1119,8 @@ export const addCourierReceipt = asyncHandler(async (req, res, next) => {
     business: req.query.business,
     courier,
     receipt,
-    userId: req.user.id
+    userId: req.user.id,
+    choices: req.query.misc
   });
   res.status(201).json({ success: true, data: presentPlan(plan, receipt, plan.entry) });
 });

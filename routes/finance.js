@@ -553,6 +553,8 @@ router.get(
  *   post:
  *     summary: Add a PostEx receipt (the PDF as the request body) to the courier's wallet
  *     tags: [Finance]
+ *     parameters:
+ *       - { in: query, name: misc, schema: { type: string }, description: "PostEx only: what each Miscellaneous line is, as `<reference>:owed,<reference>:cost`. Adding is refused until every unbooked line has a choice; a preview needs none." }
  *     requestBody:
  *       required: true
  *       content:
@@ -564,6 +566,8 @@ router.get(
  *   post:
  *     summary: What adding a PostEx receipt would do — changes nothing
  *     tags: [Finance]
+ *     parameters:
+ *       - { in: query, name: misc, schema: { type: string }, description: "PostEx only: what each Miscellaneous line is, as `<reference>:owed,<reference>:cost`. Adding is refused until every unbooked line has a choice; a preview needs none." }
  *     requestBody:
  *       required: true
  *       content:

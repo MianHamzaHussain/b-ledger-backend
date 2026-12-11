@@ -58,6 +58,8 @@ const CourierReceiptSchema = new mongoose.Schema(
       shippingPaisa: Number,
       gstPaisa: Number,
       deductionPaisa: Number,
+      /** PostEx: lines it took off the payout that are not parcels (a person says what each is). */
+      miscellaneousPaisa: Number,
       delivered: Number,
       returned: Number,
       /** TCS: withheld tax, the extra non-filer tax, the statement's own charges (paisa). */
@@ -70,6 +72,28 @@ const CourierReceiptSchema = new mongoose.Schema(
     /** TCS: this business took the statement's own charges (notification, rounding) on this journal entry. */
     statementChargesEntry: { type: mongoose.Schema.ObjectId, ref: 'JournalEntry' },
     rows: { type: [RowSchema], default: [] },
+    /**
+     * PostEx's Miscellaneous lines (not parcels). What each is was chosen by a person when the receipt was added:
+     * `owed` (PostEx owes it back — it stays on the courier's account) or `cost` (a delivery cost). `entry` is the
+     * journal entry that booked it, so adding the receipt again never posts it twice.
+     */
+    miscellaneous: {
+      type: [
+        new mongoose.Schema(
+          {
+            ref: { type: String, required: true },
+            description: String,
+            cn: String,
+            amountPaisa: { type: Number, required: true },
+            choice: { type: String, enum: ['owed', 'cost'] },
+            entry: { type: mongoose.Schema.ObjectId, ref: 'JournalEntry' },
+            order: { type: mongoose.Schema.ObjectId, ref: 'Order' }
+          },
+          { _id: false }
+        )
+      ],
+      default: []
+    },
     /** The journal entries made from this receipt (one per time it was added). */
     entries: { type: [mongoose.Schema.ObjectId], ref: 'JournalEntry', default: [] },
     /** Held while a receipt is being added, so two taps cannot add it twice. */

@@ -96,10 +96,69 @@ const trackingsOf = order =>
     .filter(Boolean);
 
 /**
+ * The receipt's Miscellaneous lines. Each is either already booked by an earlier add (`posted`), or waiting for a person's
+ * choice: **owed** — PostEx owes it back, so it stays on the courier's account (Dr COD receivable [courier] / Cr wallet) —
+ * or **cost** — a delivery cost (Dr Delivery charges / Cr wallet). Nothing is guessed: with no choice there are no lines.
+ */
+const planMiscellaneous = async ({
+  business,
+  courier,
+  receipt,
+  existing,
+  choices,
+  wallet,
+  accounts
+}) => {
+  const lines = receipt.miscellaneous ?? [];
+  if (!lines.length) return [];
+  const cns = lines.map(l => l.cn).filter(Boolean);
+  const named = cns.length
+    ? await Order.find({
+        business,
+        courier: courier._id,
+        $or: [{ 'courierBooking.trackingNumber': { $in: cns } }, { trackingId: { $in: cns } }]
+      })
+        .select('orderNumber status courierBooking.trackingNumber trackingId')
+        .lean()
+    : [];
+  return lines.map(l => {
+    const done = existing?.miscellaneous?.find(x => x.ref === l.ref && x.entry);
+    const choice = done?.choice ?? choices[l.ref] ?? null;
+    const order = named.find(o => trackingsOf(o).includes(l.cn));
+    const out = {
+      ref: l.ref,
+      description: l.description,
+      cn: l.cn,
+      amountPaisa: l.amountPaisa,
+      order: order?._id ?? null,
+      orderNumber: order?.orderNumber ?? null,
+      orderStatus: order?.status ?? null,
+      posted: Boolean(done),
+      priorEntry: done?.entry ?? null,
+      choice,
+      lines: []
+    };
+    if (!done && choice) {
+      const label = `Miscellaneous · ${l.ref} · ${l.description}`.slice(0, 120);
+      const against = choice === 'owed' ? accounts.R : accounts.DC;
+      post(
+        out.lines,
+        against._id,
+        l.amountPaisa,
+        label,
+        choice === 'owed' ? courier._id : undefined
+      );
+      post(out.lines, wallet?._id ?? null, -l.amountPaisa, label);
+    }
+    return out;
+  });
+};
+
+/**
  * Decide, for every parcel on the receipt, what happens. Reads only — nothing is posted or changed here. `wallet` may be
  * null when the courier has no wallet yet (a preview); the lines then name no account and are never posted.
  */
-export const planReceipt = async ({ business, courier, receipt, wallet = null }) => {
+export const planReceipt = async ({ business, courier, receipt, wallet = null, choices = {} }) => {
   await ensureChart(business);
   const trackings = receipt.rows.map(r => r.tracking);
 
@@ -318,6 +377,17 @@ export const planReceipt = async ({ business, courier, receipt, wallet = null })
     });
   });
 
+  // PostEx's Miscellaneous lines (not parcels). A person says what each is; until then it is listed with no lines.
+  const miscellaneous = await planMiscellaneous({
+    business,
+    courier,
+    receipt,
+    existing,
+    choices,
+    wallet,
+    accounts: { R, DC }
+  });
+
   // Plain objects (the getter above is read once here).
   const settled = rows.map(r => ({ ...r, walletChangePaisa: r.walletChangePaisa }));
   const sum = (pick, list = settled) => list.reduce((s, r) => s + pick(r), 0);
@@ -337,7 +407,10 @@ export const planReceipt = async ({ business, courier, receipt, wallet = null })
       settled.filter(r => r.before)
     ),
     alreadyInWalletPaisa: sum(r => r.alreadyPaisa, willAdd),
-    willAddPaisa: sum(r => r.walletChangePaisa, willAdd),
+    miscellaneousPaisa: miscellaneous.filter(m => !m.posted).reduce((t, m) => t + m.amountPaisa, 0),
+    willAddPaisa:
+      sum(r => r.walletChangePaisa, willAdd) -
+      miscellaneous.filter(m => !m.posted).reduce((t, m) => t + m.amountPaisa, 0),
     willAddCount: willAdd.length,
     pendingCount: settled.filter(r => r.outcome === 'pending').length,
     ignoredCount: settled.filter(r => r.outcome === 'ignored').length,
@@ -354,7 +427,15 @@ export const planReceipt = async ({ business, courier, receipt, wallet = null })
       `PostEx's merchant name is "${receipt.merchant}", this business is "${biz?.name}" — check you chose the right business.`
     );
   }
-  return { rows: settled, summary, warnings, existing, accounts: { R, DC, RC }, cprDate };
+  return {
+    rows: settled,
+    miscellaneous,
+    summary,
+    warnings,
+    existing,
+    accounts: { R, DC, RC },
+    cprDate
+  };
 };
 
 /** The wallet account if the courier has one — without making one (a preview must not change anything). */
@@ -370,12 +451,12 @@ const refuseUnrelated = (plan, biz) => {
 };
 
 /** What adding the receipt would do. Posts nothing. */
-export const previewReceipt = async ({ business, courier, receipt }) => {
+export const previewReceipt = async ({ business, courier, receipt, choices = {} }) => {
   const [wallet, biz] = await Promise.all([
     findWallet(business, courier),
     Business.findById(business).select('name').lean()
   ]);
-  const plan = await planReceipt({ business, courier, receipt, wallet });
+  const plan = await planReceipt({ business, courier, receipt, wallet, choices });
   refuseUnrelated(plan, biz?.name ?? 'this business');
   return plan;
 };
@@ -385,7 +466,7 @@ export const previewReceipt = async ({ business, courier, receipt }) => {
  * own date; every parcel tagged with the receipt number. Adding the same receipt again only finishes the parcels that
  * were waiting. Safe against two taps at once (a lock on the receipt, and each parcel is claimed before anything posts).
  */
-export const importReceipt = async ({ business, courier, receipt, userId }) => {
+export const importReceipt = async ({ business, courier, receipt, userId, choices = {} }) => {
   const biz = await Business.findById(business).select('name').lean();
   const wallet = await courierWalletFor(business, courier, userId);
 
@@ -431,8 +512,19 @@ export const importReceipt = async ({ business, courier, receipt, userId }) => {
   let claimed = [];
   let entry = null;
   try {
-    const plan = await planReceipt({ business, courier, receipt, wallet });
+    const plan = await planReceipt({ business, courier, receipt, wallet, choices });
     refuseUnrelated(plan, biz?.name ?? 'this business');
+
+    // Nothing about a Miscellaneous line is guessed: every line not yet booked needs a person's choice first.
+    const known = new Set((receipt.miscellaneous ?? []).map(m => m.ref));
+    if (Object.keys(choices).some(ref => !known.has(ref)))
+      throw new ErrorResponse(
+        'A choice names a Miscellaneous line that is not on this receipt',
+        400
+      );
+    const openMisc = plan.miscellaneous.filter(m => !m.posted);
+    if (openMisc.some(m => !m.choice))
+      throw new ErrorResponse('Say what each Miscellaneous line is', 400);
 
     const now = new Date();
     // Claim each parcel first: a parcel changed since the plan, or on another receipt, is left out.
@@ -454,11 +546,14 @@ export const importReceipt = async ({ business, courier, receipt, userId }) => {
       }
     }
 
-    const lines = claimed.flatMap(r => r.lines);
+    const lines = [...claimed.flatMap(r => r.lines), ...openMisc.flatMap(m => m.lines)];
     if (lines.length) {
       // PostEx's paper can arrive after its week is locked: it goes on the first open day, and the memo says why.
       const { date, movedFrom } = await openDateFor(business, plan.cprDate);
-      const parcels = `${claimed.length} parcel${claimed.length === 1 ? '' : 's'}`;
+      const parcels = [
+        `${claimed.length} parcel${claimed.length === 1 ? '' : 's'}`,
+        ...(openMisc.length ? [`${openMisc.length} Miscellaneous`] : [])
+      ].join(', ');
       entry = await postEntry({
         business,
         date,
@@ -506,7 +601,20 @@ export const importReceipt = async ({ business, courier, receipt, userId }) => {
     await CourierReceipt.updateOne(
       { _id: doc._id },
       {
-        $set: { rows: saved, merchant: receipt.merchant, totals: receipt.totals },
+        $set: {
+          rows: saved,
+          merchant: receipt.merchant,
+          totals: receipt.totals,
+          miscellaneous: plan.miscellaneous.map(m => ({
+            ref: m.ref,
+            description: m.description,
+            cn: m.cn,
+            amountPaisa: m.amountPaisa,
+            choice: m.choice ?? undefined,
+            entry: m.posted ? m.priorEntry : entry?._id,
+            order: m.order ?? undefined
+          }))
+        },
         ...(entry ? { $push: { entries: entry._id } } : {})
       }
     );
@@ -559,6 +667,13 @@ export const undoCourierReceipt = async entryId => {
     r.entry = undefined;
     r.previous = undefined;
   }
+  // A Miscellaneous line this entry booked is open again, and asks for its choice again.
+  for (const m of doc.miscellaneous ?? []) {
+    if (String(m.entry) === String(entryId)) {
+      m.entry = undefined;
+      m.choice = undefined;
+    }
+  }
   doc.entries = doc.entries.filter(e => String(e) !== String(entryId));
   doc.markModified('rows');
   await doc.save();
@@ -605,6 +720,7 @@ export const presentPlan = (plan, receipt, entry = null) => ({
     pendingNet: fromPaisa(plan.summary.pendingNetPaisa),
     alreadyInWallet: fromPaisa(plan.summary.alreadyInWalletPaisa),
     willAdd: fromPaisa(plan.summary.willAddPaisa),
+    miscellaneous: fromPaisa(plan.summary.miscellaneousPaisa ?? 0),
     addedBeforeNet: fromPaisa(plan.summary.addedBeforeNetPaisa),
     willAddCount: plan.summary.willAddCount,
     pendingCount: plan.summary.pendingCount,
@@ -622,6 +738,16 @@ export const presentPlan = (plan, receipt, entry = null) => ({
     net: fromPaisa(r.netPaisa),
     // How far PostEx's figure is from what the app had for the parcel (0 when they agree or there was none).
     difference: r.outcome === 'applied' && !r.before ? fromPaisa(r.netPaisa - r.appPaisa) : 0
+  })),
+  miscellaneous: (plan.miscellaneous ?? []).map(m => ({
+    ref: m.ref,
+    description: m.description,
+    cn: m.cn,
+    amount: fromPaisa(m.amountPaisa),
+    orderNumber: m.orderNumber,
+    orderStatus: m.orderStatus,
+    posted: m.posted,
+    choice: m.choice
   })),
   warnings: plan.warnings,
   entry: entry ? String(entry._id) : null

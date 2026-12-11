@@ -213,17 +213,61 @@ test('a new-layout receipt (2 delivered, 8 returned) reads cleanly with both 2 %
   assert.equal(receipt.rows.find(r => r.tracking === '21452570010393').netPaisa, -41760);
 });
 
-test('the big new-layout receipt: every parcel and tax total reads; only Miscellaneous is left', () => {
+test('the big new-layout receipt reads fully, with its Miscellaneous line', () => {
   const { receipt, problems } = parsePostexReceipt(new88());
-  assert.equal(receipt, null);
-  // 99,868.43 of parcel nets less the Rs 11,500 Miscellaneous is the printed Net Total 88,368.43. Until the
-  // Miscellaneous line is read (a later change) those two are the only problems, and no parcel or WH line is.
-  assert.equal(problems.length, 2);
-  assert.match(
-    problems[0],
-    /^Net total: the parcels add up to 99868\.43, the receipt says 88368\.43/
+  assert.deepEqual(problems, []);
+  assert.equal(receipt.cprNumber, 'CPR-FKXI1879485');
+  assert.equal(receipt.cprDate, '2026-12-02');
+  assert.equal(receipt.totals.delivered, 14);
+  assert.equal(receipt.totals.returned, 15);
+  // 99,868.43 of parcel nets less the Rs 11,500 Miscellaneous is the printed Net Total.
+  assert.equal(receipt.totals.netPaisa, 8836843);
+  assert.equal(receipt.totals.deductionPaisa, 448900);
+  assert.equal(receipt.totals.miscellaneousPaisa, 1150000);
+  assert.equal(
+    receipt.rows.reduce((t, r) => t + r.netPaisa, 0),
+    9986843
   );
-  assert.match(problems[1], /Miscellaneous/);
+  const row = receipt.rows.find(r => r.tracking === '21452570010407');
+  assert.equal(row.deductionPaisa, 47500);
+  assert.equal(row.netPaisa, 1111603);
+  // Delivered parcels with no cash to collect pass (their net is just the charge).
+  assert.equal(receipt.rows.find(r => r.tracking === '27452570010409').netPaisa, -28397);
+  assert.equal(receipt.rows.find(r => r.tracking === '29452570010418').netPaisa, -26726);
+});
+
+test('the Miscellaneous line: its reference, words, amount and the parcel it names', () => {
+  const { receipt } = parsePostexReceipt(new88());
+  assert.deepEqual(receipt.miscellaneous, [
+    {
+      ref: 'PKG-I697I615321',
+      description: 'Deduction against CN #22452570010206',
+      amountPaisa: 1150000,
+      cn: '22452570010206'
+    }
+  ]);
+  assert.deepEqual(parsePostexReceipt(new14()).receipt.miscellaneous, []);
+});
+
+test('Miscellaneous that does not add up to the receipt is refused', () => {
+  const items = new88();
+  // The table's own total line says something else.
+  const total = items.filter(i => i.str === '11,500.00' && i.x > 520 && i.page === 3);
+  total[total.length - 1].str = '11,000.00';
+  const { receipt, problems } = parsePostexReceipt(items);
+  assert.equal(receipt, null);
+  assert.ok(
+    problems.some(p =>
+      /Miscellaneous: the lines add up to 11500, their own total says 11000/.test(p)
+    )
+  );
+});
+
+test('a Miscellaneous amount with no readable table is refused in plain words', () => {
+  const items = new88().filter(i => !(i.page === 3 && i.y < 640));
+  const { receipt, problems } = parsePostexReceipt(items);
+  assert.equal(receipt, null);
+  assert.ok(problems.includes('The Miscellaneous lines could not be read'));
 });
 
 test('a changed WH cell is caught on its row and on its total, in the paper words', () => {
