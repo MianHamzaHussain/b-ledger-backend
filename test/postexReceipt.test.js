@@ -178,3 +178,81 @@ test('bytes that are not a PDF are a problem, not a crash', async () => {
   assert.equal(out.receipt, null);
   assert.deepEqual(out.problems, ['This file could not be read as a PDF']);
 });
+
+// ---- The December 2026 layout: "Deduction (4%)" became two 2 % columns ----
+import { layoutOf } from '../utils/couriers/postexReceipt.js';
+const new14 = () => load('postex-cpr-newlayout-14.json');
+const new88 = () => load('postex-cpr-newlayout-88.json');
+
+test('the layout is told from the table header', () => {
+  assert.equal(layoutOf(new14()), 'new');
+  assert.equal(layoutOf(new88()), 'new');
+  assert.equal(layoutOf(qam()), 'old');
+  assert.equal(layoutOf(naksh()), 'old');
+});
+
+test('a new-layout receipt (2 delivered, 8 returned) reads cleanly with both 2 % taxes', () => {
+  const { receipt, problems } = parsePostexReceipt(new14());
+  assert.deepEqual(problems, []);
+  assert.equal(receipt.cprNumber, 'CPR-X97HA147540');
+  assert.equal(receipt.cprDate, '2026-12-09');
+  assert.equal(receipt.totals.delivered, 2);
+  assert.equal(receipt.totals.returned, 8);
+  assert.equal(receipt.totals.netPaisa, 1411448);
+  assert.equal(receipt.totals.shippingPaisa, 289440);
+  assert.equal(receipt.totals.gstPaisa, 46312);
+  assert.equal(receipt.totals.deductionPaisa, 72800);
+  const row = receipt.rows.find(r => r.tracking === '25452570010399');
+  assert.equal(row.codPaisa, 600000);
+  assert.equal(row.shippingPaisa, 24480);
+  assert.equal(row.gstPaisa, 3917);
+  assert.equal(row.whIncomeTaxPaisa, 12000);
+  assert.equal(row.whSalesTaxPaisa, 12000);
+  assert.equal(row.deductionPaisa, 24000);
+  assert.equal(row.netPaisa, 547603);
+  assert.equal(receipt.rows.find(r => r.tracking === '21452570010393').netPaisa, -41760);
+});
+
+test('the big new-layout receipt: every parcel and tax total reads; only Miscellaneous is left', () => {
+  const { receipt, problems } = parsePostexReceipt(new88());
+  assert.equal(receipt, null);
+  // 99,868.43 of parcel nets less the Rs 11,500 Miscellaneous is the printed Net Total 88,368.43. Until the
+  // Miscellaneous line is read (a later change) those two are the only problems, and no parcel or WH line is.
+  assert.equal(problems.length, 2);
+  assert.match(
+    problems[0],
+    /^Net total: the parcels add up to 99868\.43, the receipt says 88368\.43/
+  );
+  assert.match(problems[1], /Miscellaneous/);
+});
+
+test('a changed WH cell is caught on its row and on its total, in the paper words', () => {
+  const items = new14();
+  const row = items.find(i => i.str === '25452570010399');
+  const cell = items.find(
+    i => i.page === row.page && i.y <= row.y + 2 && i.y >= row.y - 16 && i.x > 460 && i.x < 497
+  );
+  cell.str = '130.00';
+  const { receipt, problems } = parsePostexReceipt(items);
+  assert.equal(receipt, null);
+  assert.ok(problems.some(p => p.startsWith('Parcel 25452570010399')));
+  assert.ok(problems.some(p => p.startsWith('WH Income Tax (2%)')));
+  assert.ok(problems.every(p => !/Paisa/.test(p)));
+});
+
+test('a missing WH Sales Tax summary line is named in the receipt words', () => {
+  const items = new14().filter(i => !(i.str === 'WH Sales Tax (2%)' && i.x > 270 && i.x < 300));
+  const { problems } = parsePostexReceipt(items);
+  assert.ok(problems.includes('The receipt\'s "WH Sales Tax (2%)" line could not be read'));
+});
+
+import { scrubPostexItems } from '../scripts/scrubPostexReceipt.mjs';
+
+test('the scrub script refuses to write anything that still looks personal', () => {
+  // A scrubbed fixture is clean; one with an email or a mobile number put back is refused.
+  assert.deepEqual(scrubPostexItems(new14()).problems, []);
+  const withEmail = [...new14(), { page: 1, x: 30, y: 30, str: 'someone@example.org' }];
+  assert.ok(scrubPostexItems(withEmail).problems.some(p => /email/.test(p)));
+  const withPhone = [...new14(), { page: 2, x: 30, y: 30, str: '0311-7204131' }];
+  assert.ok(scrubPostexItems(withPhone).problems.some(p => /mobile/.test(p)));
+});

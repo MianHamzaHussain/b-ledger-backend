@@ -24,6 +24,9 @@ const RowSchema = new mongoose.Schema(
     shippingPaisa: { type: Number, default: 0 },
     gstPaisa: { type: Number, default: 0 },
     deductionPaisa: { type: Number, default: 0 },
+    /** The new PostEx layout's two 2 % columns (their sum is deductionPaisa); absent on older receipts. */
+    whIncomeTaxPaisa: Number,
+    whSalesTaxPaisa: Number,
     /** What PostEx paid (+) or took (−) for this parcel. */
     netPaisa: { type: Number, required: true },
     order: { type: mongoose.Schema.ObjectId, ref: 'Order' },

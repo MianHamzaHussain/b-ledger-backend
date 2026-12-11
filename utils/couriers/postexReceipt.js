@@ -16,6 +16,8 @@ const RECEIPT_LABELS = {
   shippingPaisa: 'Shipping Charges',
   gstPaisa: 'GST',
   deductionPaisa: 'Deduction (4%)',
+  whIncomeTaxPaisa: 'WH Income Tax (2%)',
+  whSalesTaxPaisa: 'WH Sales Tax (2%)',
   upfrontChargesPaisa: 'Upfront Charges',
   carryForwardPaisa: 'Carry Forward',
   miscellaneousPaisa: 'Miscellaneous',
@@ -30,6 +32,8 @@ const ROW_LABELS = {
   shippingPaisa: 'shipping',
   gstPaisa: 'GST',
   deductionPaisa: 'deduction',
+  whIncomeTaxPaisa: 'WH Income Tax',
+  whSalesTaxPaisa: 'WH Sales Tax',
   netPaisa: 'net'
 };
 
@@ -54,7 +58,7 @@ const day = text => {
  * Where each column of the parcel table sits (the x of its numbers). Ranges, not points, because numbers are
  * right-aligned and move a little with their width.
  */
-const COLUMNS = [
+const COLUMNS_OLD = [
   ['cod', 235, 290],
   ['upfrontAmount', 290, 310],
   ['reserve', 310, 345],
@@ -64,7 +68,21 @@ const COLUMNS = [
   ['deduction', 480, 535],
   ['net', 535, 600]
 ];
-const columnAt = x => COLUMNS.find(([, from, to]) => x >= from && x < to)?.[0];
+// From December 2026 PostEx prints the 4 % as two 2 % columns (WH Income Tax, WH Sales Tax), both inside the old
+// deduction band, so the old reading put the second number over the first.
+const COLUMNS_NEW = [
+  ...COLUMNS_OLD.slice(0, 5),
+  ['gst', 430, 460],
+  ['whIncomeTax', 460, 497],
+  ['whSalesTax', 497, 535],
+  ['net', 535, 600]
+];
+
+/** Which layout a receipt is in, told by the table header ("WH Inc." only exists in the new one). */
+export const layoutOf = items =>
+  items.some(i => i.page === 1 && i.x > 440 && /^WH\s+Inc\.?$/i.test(i.str.trim())) ? 'new' : 'old';
+
+const columnAt = (columns, x) => columns.find(([, from, to]) => x >= from && x < to)?.[0];
 
 const TRACKING = /^\d{10,16}$/;
 const near = (a, b, within) => Math.abs(a - b) <= within;
@@ -110,16 +128,23 @@ export const parsePostexReceipt = items => {
   if (!cprNumber) problems.push('No CPR number found — is this a PostEx Cash Payment Receipt?');
   if (!cprDate) problems.push('No CPR date found');
 
+  const layout = layoutOf(words);
+  const columns = layout === 'new' ? COLUMNS_NEW : COLUMNS_OLD;
   const totals = {
     netPaisa: amountToPaisa(summaryValue(words, 'Net Total')),
     shippingPaisa: amountToPaisa(summaryValue(words, 'Shipping Charges')),
     gstPaisa: amountToPaisa(summaryValue(words, 'GST')),
-    deductionPaisa: amountToPaisa(summaryValue(words, 'Deduction (4%)')),
     upfrontChargesPaisa: amountToPaisa(summaryValue(words, 'Upfront Charges')),
     carryForwardPaisa: amountToPaisa(summaryValue(words, 'Carry Forward')),
     miscellaneousPaisa: amountToPaisa(summaryValue(words, 'Miscellaneous')),
     adjustmentPaisa: amountToPaisa(summaryValue(words, 'Adjustment(s)')),
     codPaisa: amountToPaisa(summaryValue(words, 'Total')),
+    ...(layout === 'new'
+      ? {
+          whIncomeTaxPaisa: amountToPaisa(summaryValue(words, 'WH Income Tax (2%)')),
+          whSalesTaxPaisa: amountToPaisa(summaryValue(words, 'WH Sales Tax (2%)'))
+        }
+      : { deductionPaisa: amountToPaisa(summaryValue(words, 'Deduction (4%)')) }),
     delivered: Number(summaryValue(words, 'Delivered', { column: 'count' })),
     returned: Number(summaryValue(words, 'Returned', { column: 'count' }))
   };
@@ -141,7 +166,7 @@ export const parsePostexReceipt = items => {
     if (!band.some(i => /^(Delivered|Return(ed)?)$/i.test(i.str.trim()))) continue;
     const cells = {};
     for (const i of band) {
-      const col = columnAt(i.x);
+      const col = columnAt(columns, i.x);
       const paisa = amountToPaisa(i.str);
       if (col && paisa !== null) cells[col] = paisa;
     }
@@ -156,7 +181,16 @@ export const parsePostexReceipt = items => {
       shippingPaisa: cells.shipping ?? null,
       upfrontChargesPaisa: cells.upfrontCharges ?? 0,
       gstPaisa: cells.gst ?? null,
-      deductionPaisa: cells.deduction ?? null,
+      // Only the new layout has the two taxes; an older receipt's rows keep exactly the shape they always had.
+      ...(layout === 'new'
+        ? { whIncomeTaxPaisa: cells.whIncomeTax ?? null, whSalesTaxPaisa: cells.whSalesTax ?? null }
+        : {}),
+      deductionPaisa:
+        layout === 'new'
+          ? cells.whIncomeTax === undefined || cells.whSalesTax === undefined
+            ? null
+            : cells.whIncomeTax + cells.whSalesTax
+          : (cells.deduction ?? null),
       netPaisa: cells.net ?? null
     });
   }
@@ -169,7 +203,7 @@ export const parsePostexReceipt = items => {
       'codPaisa',
       'shippingPaisa',
       'gstPaisa',
-      'deductionPaisa',
+      ...(layout === 'new' ? ['whIncomeTaxPaisa', 'whSalesTaxPaisa'] : ['deductionPaisa']),
       'netPaisa'
     ].filter(k => r[k] === null);
     if (missing.length) {
@@ -199,7 +233,12 @@ export const parsePostexReceipt = items => {
   check('Net total', sum('netPaisa'), totals.netPaisa);
   check('Shipping charges', sum('shippingPaisa'), totals.shippingPaisa);
   check('GST', sum('gstPaisa'), totals.gstPaisa);
-  check('Deduction (4%)', sum('deductionPaisa'), totals.deductionPaisa);
+  if (layout === 'new') {
+    check('WH Income Tax (2%)', sum('whIncomeTaxPaisa'), totals.whIncomeTaxPaisa);
+    check('WH Sales Tax (2%)', sum('whSalesTaxPaisa'), totals.whSalesTaxPaisa);
+  } else {
+    check('Deduction (4%)', sum('deductionPaisa'), totals.deductionPaisa);
+  }
   const delivered = rows.filter(r => r.status === 'delivered').length;
   const returned = rows.filter(r => r.status === 'returned').length;
   if (delivered !== totals.delivered || returned !== totals.returned) {
@@ -234,7 +273,10 @@ export const parsePostexReceipt = items => {
         codPaisa: totals.codPaisa,
         shippingPaisa: Math.abs(totals.shippingPaisa),
         gstPaisa: Math.abs(totals.gstPaisa),
-        deductionPaisa: Math.abs(totals.deductionPaisa),
+        deductionPaisa:
+          layout === 'new'
+            ? Math.abs(totals.whIncomeTaxPaisa) + Math.abs(totals.whSalesTaxPaisa)
+            : Math.abs(totals.deductionPaisa),
         delivered,
         returned
       },
