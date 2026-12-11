@@ -132,7 +132,7 @@ router
  *     parameters:
  *       - { in: path, name: id, required: true, schema: { type: string } }
  *     responses:
- *       200: { description: "{ category, business, moneyAccounts, capital, khataPeople, khataEntry, products, production, order, delivered, courierInvoice } booleans" }
+ *       200: { description: "{ category, business, moneyAccounts, capital, khataPeople, khataEntry, materials, products, production, order, delivered, courierInvoice } booleans" }
  */
 router.get(
   '/:id/getting-started',

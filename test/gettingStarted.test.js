@@ -70,3 +70,24 @@ test('steps tick as the data appears', async () => {
   });
   assert.equal((await steps(biz)).opening, true);
 });
+
+// ---- The raw materials step: before the article, but never nagging a shop that buys ready goods ----
+import Material from '../models/Material.js';
+import { userId } from './helpers/db.js';
+
+test('the raw materials step is open for a new business, ticked by a material, and ticked by an article', async () => {
+  const fresh = await makeBusiness({ name: 'Fresh Biz' });
+  assert.equal((await steps(fresh)).materials, false);
+
+  await Material.create({ business: fresh._id, name: 'Cotton', unit: 'metre', createdBy: userId });
+  const afterMaterial = await steps(fresh);
+  assert.equal(afterMaterial.materials, true);
+  assert.equal(afterMaterial.products, false, 'a material is not an article');
+
+  // A shop that buys ready-made goods never adds a material: an article already past it ticks it too.
+  const ready = await makeBusiness({ name: 'Ready Goods Biz' });
+  await makeProduct(ready._id);
+  const s = await steps(ready);
+  assert.equal(s.products, true);
+  assert.equal(s.materials, true);
+});
