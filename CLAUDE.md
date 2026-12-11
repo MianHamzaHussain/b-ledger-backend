@@ -455,7 +455,10 @@ Status codes: `200` read/update, `201` create, `400` validation, `401` unauth,
 
 Errors: `return next(new ErrorResponse(msg, code))` inside a request;
 `throw new ErrorResponse(...)` inside a helper. **Never `res.status(500)` by
-hand.**
+hand.** `ErrorResponse` takes a **list** too (a refused PostEx receipt or TCS statement, a form with several
+mistakes): it keeps it as `error.errors`, `errorHandler` answers `error: [...]` (root §4.1 allows an array), and the message joins
+the lines. A reader's problem lines use the paper's own words (`utils/couriers/problems.js`: `paperWords`, and `limitProblems` keeps
+5 of a long run of per-parcel lines plus "…and N more parcels").
 
 ---
 
@@ -536,7 +539,18 @@ because TCS bills a parcel's charge one week and pays its COD the next.
   Return charges per parcel, Cr COD-receivable [courier] (received + charges).
   Ticked CODs become paid (`courierSettlement` = the entry); charges are stored
   on the orders with their entry. A shortfall simply stays on the courier's
-  balance. The courier's `defaultMoneyAccount` remembers where money landed.
+  balance.
+- **The money goes into the courier's OWN wallet, always** (`invoiceMoneyAccount`): any other `account` is refused ("Courier money
+  goes into <courier> wallet first. Use Move money when it reaches your bank."), and a COD may not be ticked with nothing paid out
+  when the invoice expects money (400 "This invoice pays Rs X for N parcels. Enter what <courier> paid out."): that left parcels
+  Paid with no money behind them and the Khata counting what was already paid. A charges-only week may bring nothing.
+- **Past invoices and "Money arrived"** (Round 26, `listCourierInvoices`, `recordInvoiceMoney`). `GET /parties/:id/courier-invoices`
+  (`journal:read`) lists them newest first with where each one's money went and `moneyMissing` (COD parcels marked paid, more than
+  Rs 1 short). `POST /parties/:id/courier-invoices/:invoiceId/money` (`journal:create`) records money that arrived for one: Dr the
+  chosen account (a bank, cash, or THIS courier's wallet) / Cr COD receivable [courier], source **`courier-invoice-money`** (its own
+  kind, in `BOOKS_REVERSIBLE`: reversing it only takes the money off the invoice, never reopens the parcels). Once only per
+  `clientRef`; refused above the invoice's total unless `allowOver`; dated a Pakistan day; a locked week refuses. It sets
+  `courierSettlement` on parcels that have none. The invoice's own entry can not be reversed while money recorded for it stands.
 - **Invoice number is optional** (a TCS week can have none). When one is typed it is unique per courier (partial index); the per-parcel checks stop double settling either way.
 - **Reversing** the entry reopens its CODs and charges and frees the number
   (`undoCourierInvoice`). An order paid this way can't be marked unpaid, and a
@@ -1305,6 +1319,11 @@ delivered · cancelled · unknown`. **PostEx is read code first, words second**,
   order). A return pickup booked on our own courier is not billed on the courier invoice automatically —
   record that cost as a shop expense.
 
+- **A hand-tracked parcel can be marked "coming back"** (Round 26): `Order.comingBack { at, by, note }`, `POST` / `DELETE
+/orders/:id/coming-back` (`orders:update`). It is a **mark on a dispatched order, never a status** — no stock, money or allowed move
+  changes, and a parcel followed through its courier is refused (its stage comes from the courier). It clears itself when the order
+  leaves dispatched (a pre-save hook) or when the courier takes the parcel over (`adopt.js`). `?stage=returning` on the Orders list and
+  on the previous / next walk (`middlewares/stageFilter.js`) finds both kinds, and the summary's `returning` counts both once each.
 - **Delivered / returned by themselves** (R9-6). A courier connection has `integration.autoConfirm`: **on for a
   connection made from now on, never switched on silently for an older one** (an admin turns it on with
   `PUT /parties/:id/connection { autoConfirm }`). When on, the courier check marks a parcel delivered /
@@ -1318,7 +1337,14 @@ delivered · cancelled · unknown`. **PostEx is read code first, words second**,
   from `server.js`), not imported, to keep the courier code free of the order controller. If a confirm
   fails the parcel simply stays ready for a person.
 
-- **The courier's wallet** (R9-6, `utils/courierWallet.js`). Money the courier holds for the shop — a wallet-kind money account flagged `Account.heldByCourier` (+ `courier`), made when the courier is connected (`ensureCourierWallets` fills in older ones hourly), one per courier.
+- **The courier's wallet** (R9-6, `utils/courierWallet.js`). Money the courier holds for the shop — a wallet-kind money account flagged `Account.heldByCourier` (+ `courier`), **every courier has one, connected or tracked by hand** (Round 26): made in the same request that makes the courier (`createParty`
+  is hand-written for this and removes the party if its wallet can not be made; `createCourier` does the same), and
+  `ensureCourierWallets` fills in older couriers at boot and hourly. It never counts as the shop's own wallet money:
+  `moneySummary` returns it as `courierHeldPaisa` ("With couriers"), apart from `walletPaisa`. Deleting a courier is refused while
+  its wallet has records. **Whose paper it takes** is `Party.courierService` (`postex` · `tcs` · `other`), set by a connection or
+  chosen when a hand-tracked courier is added (`PUT /parties/:id/courier-service`, with `parties:update` or `integrations:update`);
+  `courierServiceOf` (`utils/couriers/service.js`) falls back to the connection, then the name ("Post X" is PostEx). `other` has no
+  receipt to read — its wallet is filled by courier invoices only.
   **Retired 2026-11: no job fills it any more.** The courier's call said only paid / not paid, so the amount was
   **calculated** and drifted from PostEx's real figures; a PostEx receipt (CPR) now fills the wallet, parcel by parcel
   (below, "Adding a receipt to the wallet"). `recordCourierWallets` and `integration.recordPayments` remain only to describe
@@ -1350,6 +1376,26 @@ delivered · cancelled · unknown`. **PostEx is read code first, words second**,
   once by what PostEx already deducted). The wallet's reads use the `{ business, courier, status }` index on `Order`; each
   page also reads the wallet's own journal entries (hourly at most), which is cheap until the history reaches the tens of
   thousands — then keep a per-parcel marker instead of the `$in` list.
+- **PostEx's two layouts and Miscellaneous** (Round 26). From December 2026 the receipt prints the 4 % as two columns, **WH Income Tax
+  (2%)** and **WH Sales Tax (2%)** (told apart by the `WH Inc.` header, `layoutOf`); the old layout is read as before. Both
+  are stored on the row (`whIncomeTaxPaisa`, `whSalesTaxPaisa`; `deductionPaisa` stays their sum). A **Miscellaneous** table
+  (ref, description, amount; the printed Net Total is parcels less these) is read and shown, but **what it is is never guessed**:
+  the person chooses per line, in the query `misc=<ref>:owed,<ref>:cost` — **owed** (PostEx owes it back: Dr COD receivable [courier] /
+  Cr wallet) or **cost** (Dr Delivery charges / Cr wallet). Adding is refused (400) until every unbooked line has a choice; a
+  booked line is never booked twice (`CourierReceipt.miscellaneous[]`), and reversing the entry opens it again. Carry forward,
+  Adjustment(s) and Upfront charges are still refused until seen on a real receipt. A TCS statement's page footer ("Page 2 of" and its
+  total) is dropped before rows are cut (it once landed in the last row's Net cell).
+- **A courier invoice is the record for what it covered** (Round 26, `utils/couriers/settledBy.js`, one rule for PostEx receipts, TCS
+  statements and TCS's own payments). A COD or charge a courier invoice settled is outcome **`elsewhere`** on a later paper: nothing
+  is posted (an invoice's money and receivable are one lump, so there is no per-parcel figure to top up from), the reason names the
+  invoice and where its money went, and the paper's own figure is shown for comparison. An invoice that is **`moneyMissing`** makes the
+  paper wait instead. A charge an invoice billed is never moved onto the wallet a second time (it used to be). A paper whose every
+  parcel is `elsewhere` answers 200 "nothing added". A parcel the retired hourly job paid has no invoice and is still topped up.
+- **The wallet page** (`utils/courierWalletStatement.js`): a typed tracking number counts like a booked one; kinds `charge-expected`
+  (a returned or no-cash parcel whose charge is not billed yet: the courier's own figure, else the median of that courier's last 20
+  charges of that kind, else "not known yet" — counted, never Rs 0, never posted) and `paid-invoice` (history: an invoice paid it into
+  a bank); the summary adds `expectedCharges`, `willGetIsAbout`, `returning` (parcels on their way back, outside the total) and `khata`
+  (`owes`, `parcels`, `notOnParcels`, which add up to the Khata). Reading the parcel list is an access-log kind (`courier-wallet`).
 - **Reading a PostEx receipt (CPR)** (`utils/couriers/postexReceipt.js`, dependency `pdfjs-dist`). PostEx has no API for what it
   actually paid, only the Cash Payment Receipt PDF it releases for each payout. The reader takes the PDF's text **with
   positions** (a parcel is one band of the table: tracking number at the left, the figures in fixed columns — not the order the
@@ -1480,8 +1526,12 @@ delivered · cancelled · unknown`. **PostEx is read code first, words second**,
   (`orders:update`) corrects it on a delivered self delivery: the new entry is posted, the old one reversed; refused while today is
   locked. A cost at or above what the customer owes, or over Rs 20,000, needs `confirmLargeTripCost` (order #0642). Books point to
   the order for it.
+- **Raw materials and the checklist** (Round 26). `GET /materials` is newest first (`-createdAt -_id`, so same-instant rows keep a fixed order).
+  A batch's cost line carries its material's `name unit stock valuePaisa` (every production route needs `costs:read`, so the value only
+  reaches someone who may see costs). `GET /businesses/:id/getting-started` adds `materials` — done by a material or by an article, so a
+  shop that buys ready goods is not nagged.
 - **Customers: phone is one spelling.** `Customer.phone` is always saved as `03XXXXXXXXX`
-  (`utils/phone.js`; a landline or foreign number is kept as digits, never refused), so
+  (`utils/phone.js`; a landline or foreign number is kept as digits, never refused; Urdu and Arabic-Indic digits are read as 0–9), so
   `0300-1234567` and `+92 300 1234567` are one customer. Orders, hand-added and imported
   customers all go through it. **Run `npm run normalize:phones` once** (dry run first, backup
   first) to merge the old duplicates. `POST /customers` (`customers:create`) adds one;
