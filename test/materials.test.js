@@ -440,3 +440,39 @@ test('on credit and opening stock are unchanged: credit names who is owed, openi
   assert.equal((await reload(material)).stock, 10);
   assert.equal(await balance(biz, CODES.RAW_MATERIALS), 500000);
 });
+
+// ---- The Raw materials list is newest first, with a stable order for ones made at the same moment ----
+import mongoose from 'mongoose';
+import advancedResults from '../middlewares/advancedResults.js';
+import { MATERIAL_LIST_FIELDS } from '../controllers/materialController.js';
+
+test('the list runs newest first, and two made in the same millisecond keep a fixed order', async () => {
+  const biz = await makeBusiness();
+  const make = name =>
+    Material.create({ business: biz._id, name, unit: 'metre', createdBy: userId });
+  const oldest = await make('Oldest');
+  const middle = await make('Middle');
+  const newest = await make('Newest');
+  // The two newest share one instant: the tie is broken by id, so the order never swaps between pages.
+  const t0 = new Date('2026-12-01T10:00:00Z');
+  const t1 = new Date('2026-12-02T10:00:00Z');
+  await Material.collection.updateOne({ _id: oldest._id }, { $set: { createdAt: t0 } });
+  await Material.collection.updateOne({ _id: middle._id }, { $set: { createdAt: t1 } });
+  await Material.collection.updateOne({ _id: newest._id }, { $set: { createdAt: t1 } });
+
+  const req = { query: { business: String(biz._id) }, accessFilter: {} };
+  const res = {};
+  // Exactly how routes/materials.js builds the list: the fifth argument is the default sort.
+  await advancedResults(
+    Material,
+    null,
+    ['name'],
+    MATERIAL_LIST_FIELDS,
+    '-createdAt -_id'
+  )(req, res, err => {
+    if (err) throw err;
+  });
+  const names = res.advancedResults.data.map(m => m.name);
+  assert.deepEqual(names, ['Newest', 'Middle', 'Oldest']);
+  assert.ok(mongoose.isValidObjectId(String(newest._id)));
+});

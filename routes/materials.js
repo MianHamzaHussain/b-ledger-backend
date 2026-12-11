@@ -58,7 +58,8 @@ router
   .route('/')
   .get(
     can('materials', 'read'),
-    advancedResults(Material, null, ['name'], MATERIAL_LIST_FIELDS),
+    // Newest first; the `_id` tie-break keeps two made in the same millisecond from swapping between pages.
+    advancedResults(Material, null, ['name'], MATERIAL_LIST_FIELDS, '-createdAt -_id'),
     getMaterials
   )
   .post(
