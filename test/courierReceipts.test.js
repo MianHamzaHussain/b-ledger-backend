@@ -455,6 +455,7 @@ test('the screen gets the Miscellaneous line in rupees, with the order it names'
   const shown = presentPlan(plan, receipt).miscellaneous[0];
   assert.equal(shown.amount, 500);
   assert.equal(shown.orderNumber, made.order.orderNumber);
+  assert.equal(shown.order, String(made.order._id));
   assert.equal(shown.posted, false);
 });
 

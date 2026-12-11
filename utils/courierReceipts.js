@@ -744,6 +744,7 @@ export const presentPlan = (plan, receipt, entry = null) => ({
     description: m.description,
     cn: m.cn,
     amount: fromPaisa(m.amountPaisa),
+    order: m.order ? String(m.order) : null,
     orderNumber: m.orderNumber,
     orderStatus: m.orderStatus,
     posted: m.posted,
