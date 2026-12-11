@@ -165,11 +165,32 @@ const cellText = (rowItems, band, joiner = '') =>
     .join(joiner);
 
 /**
+ * Every page prints "Page 2 of" and, a little lower, its total ("3") at the far edge. The page is sideways, so that edge is
+ * the LAST row's stretch of x: on a full page the lone digit landed in that row's Net cell ("-199.44" read as "-199.443"), and
+ * the row — and with it the whole statement — was refused. The footer is never part of a row, so it is dropped first.
+ */
+const withoutPageFooters = items => {
+  const footers = items.filter(i => /^Page\s+\d+\s+of/i.test(i.str.trim()));
+  if (!footers.length) return items;
+  return items.filter(
+    i =>
+      !footers.includes(i) &&
+      !(
+        /^\d+$/.test(i.str.trim()) &&
+        footers.some(
+          f => f.page === i.page && Math.abs(f.x - i.x) <= 8 && Math.abs(f.y - i.y) <= 60
+        )
+      )
+  );
+};
+
+/**
  * Text items `{ page, x, y, str }` → `{ statement, problems }`. `statement` is null when anything does not add up;
  * `problems` then says what, in plain words.
  */
-export const parseTcsStatement = items => {
+export const parseTcsStatement = rawItems => {
   const problems = [];
+  const items = withoutPageFooters(rawItems);
   if (!isTcsStatement(items)) {
     return { statement: null, problems: ['This is not a TCS Payment Detail statement'] };
   }
