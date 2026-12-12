@@ -796,6 +796,12 @@ once, when the article made from them sells.
 
 ### 10.2f Reversing from a person's Khata (`utils/khataReverse.js`)
 
+**The statement is newest first and loads by "older than this"** (Round 27): `GET /parties/:id/statement/entries?before=&limit=`
+(`subledgerPage`, `utils/ledger.js`) orders by the entry's day, then when it was recorded (then `_id` and line), and each row carries
+`balanceAfter` (the balance now less everything newer). `data.nextCursor` is opaque and null at the end; there is no count.
+Partners have the same at `GET /partners/:id/statement`. The older `GET /parties/:id/statement` and `getPartner.rows` stay for phones
+still running the old app and are removed in the next round.
+
 `POST /parties/:id/entries/:entryId/reverse` (`journal:create`). Only what the
 Khata itself creates is reversible here: sources `payment`, `expense`,
 `salary`, `loan` and `opening` (`KHATA_REVERSIBLE`).

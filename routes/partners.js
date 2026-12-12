@@ -1,18 +1,20 @@
 import express from 'express';
 import { protect } from '../middlewares/auth.js';
 import { can, loadScoped, restrictBusinessToScope } from '../middlewares/permissions.js';
-import { validate } from '../middlewares/validate.js';
+import { validate, validateQuery } from '../middlewares/validate.js';
 import {
   partnerCreateSchema,
   partnerUpdateSchema,
   distributeSchema,
   capitalMoveSchema
 } from '../schemas/partners.js';
+import { statementEntriesQuerySchema } from '../schemas/parties.js';
 import advancedResults from '../middlewares/advancedResults.js';
 import Partner from '../models/Partner.js';
 import {
   getPartners,
   getPartner,
+  getPartnerStatement,
   createPartner,
   updatePartner,
   deletePartner,
@@ -118,5 +120,27 @@ router
   .get(can('partners', 'read'), loadScoped(Partner), getPartner)
   .put(can('partners', 'update'), loadScoped(Partner), validate(partnerUpdateSchema), updatePartner)
   .delete(can('partners', 'delete'), loadScoped(Partner), deletePartner);
+
+/**
+ * @swagger
+ * /partners/{id}/statement:
+ *   get:
+ *     summary: A partner's capital history newest first, ten rows at a time
+ *     tags: [Partners]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: path, name: id, required: true, schema: { type: string } }
+ *       - { in: query, name: before, schema: { type: string } }
+ *     responses:
+ *       200: { description: "data.rows and data.nextCursor" }
+ *       404: { description: Not found or out of scope }
+ */
+router.get(
+  '/:id/statement',
+  can('partners', 'read'),
+  loadScoped(Partner),
+  validateQuery(statementEntriesQuerySchema),
+  getPartnerStatement
+);
 
 export default router;

@@ -132,6 +132,12 @@ export const courierInvoiceSchema = z.object({
   memo: z.string().trim().max(200).optional()
 });
 
+/** A statement newest first: the next load asks for rows older than `before`. */
+export const statementEntriesQuerySchema = z.object({
+  before: z.string().max(300).optional(),
+  limit: z.coerce.number().int().min(1).max(MAX_PAGE_SIZE).default(PAGE_SIZE)
+});
+
 /** Past invoices of a courier, a page at a time. */
 export const courierInvoicesQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),

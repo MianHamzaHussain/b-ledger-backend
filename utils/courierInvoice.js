@@ -85,7 +85,7 @@ export const openCourierItems = async (business, courierId) => {
       }
     })
       .select(ITEM_FIELDS)
-      .sort({ createdAt: 1 })
+      .sort({ createdAt: -1, _id: -1 })
       .lean(),
     Business.findById(business).select('codTax').lean()
   ]);

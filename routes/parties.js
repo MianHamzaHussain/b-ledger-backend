@@ -9,6 +9,7 @@ import {
   partyUpdateSchema,
   courierServiceSchema,
   courierInvoicesQuerySchema,
+  statementEntriesQuerySchema,
   invoiceMoneySchema,
   partyTransactionSchema,
   partyOpeningSchema,
@@ -36,6 +37,7 @@ import {
   setCourierService,
   deleteParty,
   getPartyStatement,
+  getPartyStatementEntries,
   getPartySummary,
   recordPartyTransaction,
   recordPartyOpeningBalance,
@@ -227,6 +229,30 @@ router.post(
  *       404: { description: Not found or out of scope }
  */
 router.get('/:id/statement', can('parties', 'read'), loadScoped(Party), getPartyStatement);
+
+/**
+ * @swagger
+ * /parties/{id}/statement/entries:
+ *   get:
+ *     summary: A party's statement newest first, ten rows at a time
+ *     tags: [Finance]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: path, name: id, required: true, schema: { type: string } }
+ *       - { in: query, name: before, schema: { type: string }, description: The nextCursor of the load before }
+ *       - { in: query, name: limit, schema: { type: integer } }
+ *     responses:
+ *       200: { description: "data.rows (each with balanceAfter) and data.nextCursor (null at the end)" }
+ *       400: { description: The cursor is out of date }
+ *       404: { description: Not found or out of scope }
+ */
+router.get(
+  '/:id/statement/entries',
+  can('parties', 'read'),
+  loadScoped(Party),
+  validateQuery(statementEntriesQuerySchema),
+  getPartyStatementEntries
+);
 
 /**
  * @swagger
