@@ -1226,13 +1226,19 @@ delivered · cancelled · unknown`. **PostEx is read code first, words second**,
       business's own app when it has one, otherwise the public app; the rest is identical.
     - **Orders ask for no email** (Shopify's protected customer data): the query has only name, address and phone, which need Shopify's approval for real stores.
     - Logs never carry a code, state, ticket, token or secret (`utils/logger.js` redaction). Tests: `shopifyOAuth`, `shopifyWebhooks` (a fake Shopify only).
-  - **A tracking number typed by hand is taken over** (`utils/couriers/adopt.js`, run at the start of every
-    pass and of "Refresh couriers"). A dispatched order with a typed `trackingId` and no `courierBooking`
-    is looked up in PostEx's bulk tracking; it is followed only when the parcel is PostEx's, on no other
-    order, typed on one order, with the order's COD (or total) as its amount and, when PostEx sends one,
-    the order's phone. Anything else stays as it was with the reason on `adoptTry` (retried at most hourly).
-    A taken-over order gets the same `courierBooking` an in-app booking leaves, so auto-confirm and the
-    wallet apply to it. Per courier `integration.adoptTyped` (on unless `false`).
+  - **A typed number can be checked at once** (Round 27). `POST /orders/:id/tracking-check { trackingId, courier? }` asks the courier
+    before anything is saved and writes nothing (`found` · `unknown` · `mismatch` · `not-checked`, 8 s timeout, 20 a minute per person).
+    A dispatch or `PUT …/tracking` sent with `checkCourier: true` then follows the number straight away (`checkTypedNow`) and answers
+    with `data.courierCheck`; it never fails the save. `courierSaidUnknown: true` only leaves a timeline line. `POST
+/orders/:id/courier-check` is the **Check again** button (10 s per order). The 10-minute pass, the hourly retry and the 24-hour bell
+    are unchanged; an older app sends neither flag and keeps the pass.
+- **A tracking number typed by hand is taken over** (`utils/couriers/adopt.js`, run at the start of every
+  pass and of "Refresh couriers"). A dispatched order with a typed `trackingId` and no `courierBooking`
+  is looked up in PostEx's bulk tracking; it is followed only when the parcel is PostEx's, on no other
+  order, typed on one order, with the order's COD (or total) as its amount and, when PostEx sends one,
+  the order's phone. Anything else stays as it was with the reason on `adoptTry` (retried at most hourly).
+  A taken-over order gets the same `courierBooking` an in-app booking leaves, so auto-confirm and the
+  wallet apply to it. Per courier `integration.adoptTyped` (on unless `false`).
   - **The Couriers tab** (`routes/couriers.js`, `utils/couriers/setup.js`). A courier is still a Khata party; the
     tab is its front door, behind its own `integrations` permission (read / create / update; it was `couriers` before Round 11 — stored roles were renamed once by `migrate:integrations`, since removed) so an owner can be given
     it without `parties`. `POST /couriers` adds one in a single step: party, encrypted key, a test (the pickup-address

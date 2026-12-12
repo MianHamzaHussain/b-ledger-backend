@@ -122,6 +122,10 @@ export const orderStatusSchema = z.object({
     .optional(),
   /** Dispatch with a typed number: the person confirmed it although it looks like another courier's. */
   confirmOtherCourier: z.boolean().optional(),
+  /** Dispatch with a typed number: the courier said it did not know it and the person saved anyway (a note only). */
+  courierSaidUnknown: z.boolean().optional(),
+  /** Dispatch with a typed number: follow it straight away instead of at the next pass. */
+  checkCourier: z.boolean().optional(),
   /** Dispatch: use a parcel already made on the courier's own site (its tracking number). */
   attachCourierParcel: z.string().trim().min(3).max(60).optional(),
   /** Dispatch: we deliver it ourselves — instead of a courier. Needs `deliveredBy`. */
@@ -427,7 +431,18 @@ export const orderComingBackSchema = z.object({
 export const orderTrackingSchema = z.object({
   trackingId: z.string().optional(),
   /** The person confirmed a number that looks like another courier's. */
-  confirmOtherCourier: z.boolean().optional()
+  confirmOtherCourier: z.boolean().optional(),
+  courierSaidUnknown: z.boolean().optional(),
+  checkCourier: z.boolean().optional()
+});
+
+/** A number asked about before it is saved; `courier` defaults to the order's. */
+export const orderTrackingCheckSchema = z.object({
+  trackingId: z.string().trim().max(40, 'Keep the tracking number under 40 characters').optional(),
+  courier: z
+    .string()
+    .regex(/^[0-9a-fA-F]{24}$/, 'Choose the courier')
+    .optional()
 });
 
 export const orderCreditSchema = z.object({

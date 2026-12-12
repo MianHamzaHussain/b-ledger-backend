@@ -21,6 +21,7 @@ import {
   orderSwapSchema,
   orderReplacementSchema,
   orderTrackingSchema,
+  orderTrackingCheckSchema,
   orderComingBackSchema,
   orderAttemptSchema,
   orderNoteSchema,
@@ -88,6 +89,8 @@ import {
   getDeliverers,
   getAirwayBill,
   refreshCourierStatus,
+  checkTrackingNumber,
+  recheckCourier,
   refreshAllCouriers,
   getRequestPhrases,
   bookWaitingOrders,
@@ -412,6 +415,41 @@ router
   .route('/:id/coming-back')
   .post(can('orders', 'update'), loadScoped(Order), validate(orderComingBackSchema), markComingBack)
   .delete(can('orders', 'update'), loadScoped(Order), clearComingBack);
+
+/**
+ * @swagger
+ * /orders/{id}/tracking-check:
+ *   post:
+ *     summary: Ask the courier about a number before saving it (writes nothing)
+ *     tags: [Orders]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters: [{ in: path, name: id, required: true, schema: { type: string } }]
+ *     responses:
+ *       200: { description: "state: found, unknown, mismatch or not-checked" }
+ *       404: { description: Order or courier not found }
+ *       429: { description: Too many checks }
+ */
+router.post(
+  '/:id/tracking-check',
+  can('orders', 'update'),
+  loadScoped(Order),
+  validate(orderTrackingCheckSchema),
+  checkTrackingNumber
+);
+
+/**
+ * @swagger
+ * /orders/{id}/courier-check:
+ *   post:
+ *     summary: Check a dispatched order's typed number again now (10 s cool-down)
+ *     tags: [Orders]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters: [{ in: path, name: id, required: true, schema: { type: string } }]
+ *     responses:
+ *       200: { description: "courierCheck and the order" }
+ *       429: { description: Checked a moment ago }
+ */
+router.post('/:id/courier-check', can('orders', 'update'), loadScoped(Order), recheckCourier);
 
 /**
  * @swagger
