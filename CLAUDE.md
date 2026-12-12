@@ -687,9 +687,7 @@ number), then a **courier invoice** (a `deliveryChargeEntry` / `courierSettlemen
 `returnShipping.by = 'us'`) or a replacement (its own parcel — nothing if cancelled, its return charge if returned —
 and a swap's reversal if PostEx billed one). **`Order.exchangeCostRule`** says which rule a replacement was made under:
 `new-parcel` (`EXCHANGE_COST_RULE.NEW_PARCEL`, every replacement from 2026-11-26) charges only that; absent = made before,
-under the old rule, which also charged **the original's parcel** — kept for those, so a quote already given never changes. The one-off `npm run reprice:exchanges` (`utils/repriceExchanges.js`, dry run, then `-- --apply`) re-works the old-rule
-replacements that are **not dispatched yet** (their COD is not on a slip): it reverses the kept-back entry, keeps the new
-parcel's cost again and notes it on the timeline. Dispatched ones and swaps are left alone. Delete it once run.
+under the old rule, which also charged **the original's parcel** — kept for those, so a quote already given never changes. Old-rule replacements not yet dispatched were re-worked once (`reprice:exchanges`, since removed).
 
 - **Payout waits for PostEx.** `recordRefund` and `keepAsCredit` call `settleCourierCosts` first on a refunded order or a
   replacement: if any line is not final the payout is refused ("PostEx has not billed #… yet"). An **admin** may pay
@@ -874,7 +872,7 @@ posting, dated **today**, and the record keeps who did it and why (`corrections[
   Refused in words when: it is not closed, already taken back, stitched ("can't be taken back yet"), any size has fewer free than the batch's quantity ("N of these
   pieces are sold or on orders — correct the quantity instead"), a "Cost correction on units already sold" entry exists ("Some of this batch was sold — correct it
   instead"), or today is locked. Same claim, same unwind. The preview returns plain facts (`sizes`, `money`, `materials`) or the `refusal`.
-- **Finding a batch** (Batch search round). Every batch has a `batchNumber` (`"0012"`), **per business**, given at create from the atomic sequence `batch:<business>` in the pre-save hook, never changed and never taken from the body (a partial unique index on `{ business, batchNumber }`; a batch made before numbers has none). `npm run number:batches` (`utils/numberBatches.js`, dry run, then `-- --apply`; backup first) numbers the old ones oldest first and sets the counter with `$max`; delete it once run. `GET /production?search=` is handled by `middlewares/batchSearch.js` (after `can()`, before `advancedResults`): the text (trimmed, 60 characters) matches an article's name or article number (any part, any case, escaped, at most 500 articles, looked up inside the same business scope) or the batch number (`12`, `#12` and `0012` all find `0012`), turned into a filter on `req.accessFilter`; it replaces `req.query` as a whole because Express 5 re-reads it on every access (as `brandNone` does). `?status=` and `?product=` are the list's ordinary filters. `utils/batchList.js` holds the list's lean projection.
+- **Finding a batch** (Batch search round). Every batch has a `batchNumber` (`"0012"`), **per business**, given at create from the atomic sequence `batch:<business>` in the pre-save hook, never changed and never taken from the body (a partial unique index on `{ business, batchNumber }`; a batch made before numbers has none). Old batches were numbered once (`number:batches`, since removed). `GET /production?search=` is handled by `middlewares/batchSearch.js` (after `can()`, before `advancedResults`): the text (trimmed, 60 characters) matches an article's name or article number (any part, any case, escaped, at most 500 articles, looked up inside the same business scope) or the batch number (`12`, `#12` and `0012` all find `0012`), turned into a filter on `req.accessFilter`; it replaces `req.query` as a whole because Express 5 re-reads it on every access (as `brandNone` does). `?status=` and `?product=` are the list's ordinary filters. `utils/batchList.js` holds the list's lean projection.
 - A taken-back batch still lists, with its status; `deleteBatch` is unchanged (drafts only). Not built: changing a stitched batch's quantity or taking it back,
   adding or dropping a size, taking back a batch some of whose pieces were sold (correct it instead), changing the material a closed batch used.
 
@@ -1029,9 +1027,8 @@ courier is a business's own party, so nothing is combined across businesses.
   serves it to the order form). `normalizeCity` is a Mongoose **setter** on
   `Order.city` and `Customer.city` (so create, edit and update queries agree):
   listed names and known aliases become the listed name, anything else is only
-  tidied into Title Case — never guessed. Old data is cleaned by
-  `npm run backfill:cities` (dry run by default, `-- --apply` writes; take a backup
-  first). It lists every place the list does not know, for a person to review.
+  tidied into Title Case — never guessed. Old data was cleaned once
+  (`backfill:cities`, since removed).
 - A past period can still move: a parcel sent in September and refunded in
   November changes September's refunded count the next time the report runs.
 
@@ -1231,7 +1228,7 @@ delivered · cancelled · unknown`. **PostEx is read code first, words second**,
     A taken-over order gets the same `courierBooking` an in-app booking leaves, so auto-confirm and the
     wallet apply to it. Per courier `integration.adoptTyped` (on unless `false`).
   - **The Couriers tab** (`routes/couriers.js`, `utils/couriers/setup.js`). A courier is still a Khata party; the
-    tab is its front door, behind its own `integrations` permission (read / create / update; it was `couriers` before Round 11 — stored roles are renamed once by `npm run migrate:integrations`, then that script is deleted) so an owner can be given
+    tab is its front door, behind its own `integrations` permission (read / create / update; it was `couriers` before Round 11 — stored roles were renamed once by `migrate:integrations`, since removed) so an owner can be given
     it without `parties`. `POST /couriers` adds one in a single step: party, encrypted key, a test (the pickup-address
     call), the pickup address when there is exactly one, booking on, automatic delivered / returned on (not for TCS),
     and the wallet account (every courier, one per connection, named apart when a business has two). **It never turns on `recordPayments`**: that posts calculated money, so a
@@ -1550,8 +1547,7 @@ delivered · cancelled · unknown`. **PostEx is read code first, words second**,
 - **Customers: phone is one spelling.** `Customer.phone` is always saved as `03XXXXXXXXX`
   (`utils/phone.js`; a landline or foreign number is kept as digits, never refused; Urdu and Arabic-Indic digits are read as 0–9), so
   `0300-1234567` and `+92 300 1234567` are one customer. Orders, hand-added and imported
-  customers all go through it. **Run `npm run normalize:phones` once** (dry run first, backup
-  first) to merge the old duplicates. `POST /customers` (`customers:create`) adds one;
+  customers all go through it. Old duplicates were merged once (`normalize:phones`, since removed). `POST /customers` (`customers:create`) adds one;
   `POST /customers/import` takes ≤500 rows, **skips** existing phones (never overwrites),
   safe to send twice; `GET /customers/export?business=` streams one business as a UTF-8 CSV
   (BOM, formula-injection guard in `utils/csv.js`), logs who exported, 10 an hour per user.
@@ -1618,8 +1614,7 @@ posting fails; a sale can not be dated before the day it was bought; a price nee
 to reverse an `asset-sale` entry ("Undo this on the asset") or the purchase of a sold asset; reversing the purchase of an unsold one
 is allowed and marks it _thrown away — purchase reversed_. `GET /finance/assets?business=&status=` and `/:id` read the list (cost,
 book value, sale in rupees). `asset-sale` is a hand-entered kind (`HAND_KINDS`): **ledger clear deletes the assets with their entries**
-(and snapshots them). `npm run assets:import` (dry run, then `-- --apply`; `utils/importFixedAssets.js`) lists earlier purchases that
-have no asset behind them and reports the depreciation ever posted per business — **clear first, import after**. Delete it once run.
+(and snapshots them). Earlier purchases were listed once (`assets:import`, since removed).
 
 ### 10.14 Taking back an order recorded by mistake — "void" (Round 18, `utils/voidOrder.js`)
 
@@ -1729,7 +1724,7 @@ goods-received send-back limit, stitching, consignments, the order form's shortf
   already off the shelf, or taken before this rule → plain `release`), `shipOrderStock` (dispatch — a no-op without the flag),
   `undoShipOrderStock` (dispatch that failed to save; courier cancel with "reopen"), `swapOrderStock` (an edit: old lines back, new
   lines held, the old restored exactly if the new can not be met). **An open order taken before this rule has no flag** — its pieces
-  are already off `stock` — so it never takes anything off `reserved`; editing it, or `npm run backfill:reserved`, converts it.
+  are already off `stock` — so it never takes anything off `reserved`; editing it converts it.
 - **Walk-in counter sales** are born delivered: `reserveStock`, no flag, the shelf drops at once. **Consignments** hand goods over:
   physical, never held. **Returns, refund returns, partial returns, swap old items** restore with `releaseStock` (free + shelf).
 - **Dispatch** is where it happens: `updateOrderStatus` ships the held pieces **last** — after the booking and everything else
@@ -1743,10 +1738,7 @@ goods-received send-back limit, stitching, consignments, the order form's shortf
 - **The invariant** (`test/helpers/stockInvariant.js`, asserted after every flow in `test/stockOnShelf.test.js`): for every size,
   `reserved` is exactly the pieces on open orders that are flagged, no flagged order has left the open states, and `totalReserved`
   is the sum of the sizes. A change that breaks it breaks a customer's promise.
-- **Existing data:** `npm run backfill:reserved` (`utils/backfillReserved.js`, dry run by default, `-- --apply` writes, backup first,
-  safe to run twice, **delete it in the next PR**) sets each size's `reserved` to the pieces on all open orders and flags them; it
-  never touches `stock`, zeroes a hold nothing is behind, and reports `still off` if an order was taken while it ran. Without it the
-  app is still correct; only "on the shelf" reads low by the old open orders until they dispatch.
+- **Existing data:** `backfill:reserved` set each size's `reserved` from the open orders once (since removed).
 - The Stock list carries `totalReserved`; the detail carries `reserved` per size. Neither is a cost, so `hideCosts` is untouched.
 
 ### 10.17 Privacy and security for Shopify's protected customer data (Round 21)
