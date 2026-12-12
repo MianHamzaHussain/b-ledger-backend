@@ -33,7 +33,7 @@ export const getAssets = asyncHandler(async (req, res, next) => {
   const { business, status } = req.query;
   if (!inScope(req, business)) return next(new ErrorResponse('Business not found', 404));
   const assets = await FixedAsset.find({ business, ...(status ? { status } : {}) })
-    .sort({ boughtOn: -1, createdAt: -1 })
+    .sort({ boughtOn: -1, createdAt: -1, _id: -1 })
     .lean();
   res.status(200).json({
     success: true,

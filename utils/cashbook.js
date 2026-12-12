@@ -1,3 +1,4 @@
+import { PAGE_SIZE } from './pageSize.js';
 import mongoose from 'mongoose';
 import JournalEntry from '../models/JournalEntry.js';
 import { ensureChart } from './chartOfAccounts.js';
@@ -101,7 +102,10 @@ export const cashbook = async (business, { accountId, from, to }) => {
  * `closing − Σ(rows newer than this one)`. The Σ of the rows before this page is one aggregate, not a scan in memory.
  * Order is the cash-book order, reversed: Pakistan day, then when it was recorded (a form's date is midnight UTC).
  */
-export const cashbookPage = async (business, { accountId, from, to, page = 1, limit = 20 }) => {
+export const cashbookPage = async (
+  business,
+  { accountId, from, to, page = 1, limit = PAGE_SIZE }
+) => {
   await ensureChart(business);
   const acc = toId(accountId);
   const skip = (page - 1) * limit;

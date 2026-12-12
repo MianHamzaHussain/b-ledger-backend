@@ -59,6 +59,7 @@ import {
   buyAsset,
   markPurchaseReversed
 } from '../utils/fixedAssets.js';
+import { pageLimit, PAGE_SIZE } from '../utils/pageSize.js';
 
 /** A validated, positive paisa amount, or an ErrorResponse-throwing reject. */
 const amountPaisa = raw => {
@@ -673,7 +674,7 @@ export const getJournal = asyncHandler(async (req, res, next) => {
   if (!business) return;
 
   const page = Math.max(1, Number(req.query.page) || 1);
-  const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 25));
+  const limit = pageLimit(req.query.limit);
 
   const filter = { business };
 
@@ -715,7 +716,7 @@ export const getJournal = asyncHandler(async (req, res, next) => {
   };
 
   const entries = await JournalEntry.find(filter)
-    .sort('-date -createdAt')
+    .sort('-date -createdAt -_id')
     .skip((page - 1) * limit)
     .limit(limit)
     .populate('lines.account', 'name code type')
@@ -904,7 +905,7 @@ export const getCourierWalletParcels = asyncHandler(async (req, res, next) => {
   if (!wallet) return;
 
   // tab, page and limit are already checked, defaulted and capped by validateQuery.
-  const { tab, search, page = 1, limit = 25 } = req.query;
+  const { tab, search, page = 1, limit = PAGE_SIZE } = req.query;
   const { total, rows } = await courierWalletParcels(req.query.business, wallet, {
     tab,
     search,

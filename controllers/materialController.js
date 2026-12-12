@@ -1,3 +1,4 @@
+import mongoose from 'mongoose';
 import Material from '../models/Material.js';
 import MaterialMove from '../models/MaterialMove.js';
 import Party from '../models/Party.js';
@@ -46,6 +47,29 @@ export const getMaterials = asyncHandler(async (req, res) => {
  * @desc   A material with its history, newest first
  * @route  GET /api/v1/materials/:id  (materials:read — scoped)
  */
+/**
+ * @desc   How many materials a business has and what is on the shelf is worth
+ * @route  GET /api/v1/materials/summary?business=  (materials:read — scoped; value needs costs:read)
+ */
+export const getMaterialSummary = asyncHandler(async (req, res, next) => {
+  const { business } = req.query;
+  const allowed = req.accessFilter?.business?.$in;
+  if (
+    !business ||
+    !mongoose.isValidObjectId(business) ||
+    (allowed && !allowed.map(String).includes(String(business)))
+  ) {
+    return next(new ErrorResponse('Business not found', 404));
+  }
+  const [row] = await Material.aggregate([
+    { $match: { business: new mongoose.Types.ObjectId(String(business)) } },
+    { $group: { _id: null, count: { $sum: 1 }, valuePaisa: { $sum: '$valuePaisa' } } }
+  ]);
+  res
+    .status(200)
+    .json({ success: true, data: { count: row?.count ?? 0, valuePaisa: row?.valuePaisa ?? 0 } });
+});
+
 export const getMaterial = asyncHandler(async (req, res) => {
   const moves = await MaterialMove.find({ material: req.resource._id })
     .sort({ date: -1, createdAt: -1 })

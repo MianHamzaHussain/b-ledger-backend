@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { PAGE_SIZE, MAX_PAGE_SIZE } from '../utils/pageSize.js';
 import { parseBusinessDate } from '../utils/pakistanDay.js';
 import { COURIER_WALLET_TABS } from '../utils/constants.js';
 
@@ -189,7 +190,7 @@ export const assetsQuerySchema = z.object({
 /** One page of a money account's cash book — the cash book's own query plus paging. */
 export const cashbookEntriesQuerySchema = cashbookQuerySchema.extend({
   page: z.coerce.number().int().min(1).default(1),
-  limit: z.coerce.number().int().min(1).max(50).default(20)
+  limit: z.coerce.number().int().min(1).max(MAX_PAGE_SIZE).default(PAGE_SIZE)
 });
 
 /** Where the courier's wallet stands. */
@@ -205,7 +206,7 @@ export const courierWalletParcelsQuerySchema = courierWalletQuerySchema.extend({
     .default('all'),
   search: z.string().trim().max(100, 'Search for up to 100 characters').optional(),
   page: z.coerce.number().int().min(1).default(1),
-  limit: z.coerce.number().int().min(1).max(100).default(25)
+  limit: z.coerce.number().int().min(1).max(MAX_PAGE_SIZE).default(PAGE_SIZE)
 });
 
 /** Which courier a receipt (or the list of receipts) is for. */

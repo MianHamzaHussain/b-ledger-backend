@@ -1,3 +1,4 @@
+import { PAGE_SIZE } from './pageSize.js';
 import mongoose from 'mongoose';
 import JournalEntry from '../models/JournalEntry.js';
 import Order from '../models/Order.js';
@@ -324,7 +325,7 @@ const SORT_AT = {
 export const courierWalletParcels = async (
   business,
   wallet,
-  { tab = 'all', search = '', page = 1, limit = 25 } = {}
+  { tab = 'all', search = '', page = 1, limit = PAGE_SIZE } = {}
 ) => {
   const [entries, invoiceOrders] = await Promise.all([
     walletEntries(business, wallet),

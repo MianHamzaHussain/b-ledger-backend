@@ -10,6 +10,7 @@ import { pakistanDay } from '../utils/pakistanDay.js';
 import Order from '../models/Order.js';
 import { customerStats, NO_ORDERS } from '../utils/customerStats.js';
 import { escapeRegex } from '../utils/escapeRegex.js';
+import { pageLimit } from '../utils/pageSize.js';
 
 /**
  * Customers — they appear when an order is placed (upserted by phone), and can also be added by
@@ -262,14 +263,14 @@ const HISTORY_ROW_FIELDS = [
  */
 export const getCustomerHistory = asyncHandler(async (req, res) => {
   const customer = req.resource;
-  const limit = Math.min(Math.max(Number(req.query.limit) || 10, 1), 50);
+  const limit = pageLimit(req.query.limit);
   const page = Math.max(Number(req.query.page) || 1, 1);
 
   const [stats, orders] = await Promise.all([
     customerStats(customer.business, [customer._id]),
     Order.find({ business: customer.business, customer: customer._id, status: { $ne: 'voided' } })
       .select(HISTORY_ROW_FIELDS)
-      .sort({ createdAt: -1 })
+      .sort({ createdAt: -1, _id: -1 })
       .skip((page - 1) * limit)
       .limit(limit)
       .lean()

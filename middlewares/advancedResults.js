@@ -1,4 +1,5 @@
 import { buildListFilter } from '../utils/listFilter.js';
+import { pageLimit } from '../utils/pageSize.js';
 
 /**
  * `defaultSelect` is the lean list projection: a space-separated field list a
@@ -6,11 +7,11 @@ import { buildListFilter } from '../utils/listFilter.js';
  * the full document (the detail-by-id endpoint is where everything lives). A
  * client `?select=` still overrides it for the rare bespoke need.
  *
- * `defaultSort` applies only when the client sends no `?sort=`. A list whose order must be
- * total (so paging and previous / next agree) names a tie-breaker, e.g. '-createdAt -_id'.
+ * With no `?sort=` a list is newest first, with `_id` as the tie-breaker so two rows made in the same
+ * millisecond never repeat or vanish between loads.
  */
 const advancedResults =
-  (model, populate, searchFields = ['name'], defaultSelect = null, defaultSort = '-createdAt') =>
+  (model, populate, searchFields = ['name'], defaultSelect = null) =>
   async (req, res, next) => {
     let query;
 
@@ -43,12 +44,12 @@ const advancedResults =
       const sortBy = req.query.sort.split(',').join(' ');
       query = query.sort(sortBy);
     } else {
-      query = query.sort(defaultSort);
+      query = query.sort('-createdAt -_id');
     }
 
     // Pagination
     const page = parseInt(req.query.page, 10) || 1;
-    const limit = parseInt(req.query.limit, 10) || 25;
+    const limit = pageLimit(req.query.limit);
     const startIndex = (page - 1) * limit;
     const endIndex = page * limit;
     const total = await model.countDocuments(queryObj);

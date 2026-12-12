@@ -214,8 +214,8 @@ Standard list endpoint; sets `res.advancedResults`.
 | -------------------- | --------------------------------------------------- |
 | `?search=ali`        | escaped, case-insensitive `$or` over `searchFields` |
 | `?select=name,email` | projection                                          |
-| `?sort=-createdAt`   | sort (default `-createdAt`)                         |
-| `?page=2&limit=25`   | pagination (default 25)                             |
+| `?sort=-createdAt`   | sort (default `-createdAt -_id`, newest first)      |
+| `?page=2&limit=10`   | pagination (default 10, at most 100)                |
 | `?qty[gte]=20`       | operator mapping → `$gte` (`gt gte lt lte in` only) |
 
 It **fails closed**: if `req.accessFilter` is undefined — meaning the route
@@ -227,10 +227,9 @@ Client-supplied `$` operators are stripped, and the scope filter is merged with
 
 The filter itself is `utils/listFilter.js` `buildListFilter(query, accessFilter, searchFields)` — the
 operator stripping, search `$or`, `field[op]` mapping and scope `$and` — so any route that must walk the
-**same** filtered list (the order page's previous / next) gets exactly the list's rows. A fifth argument,
-`defaultSort` (default `'-createdAt'`), applies only when `?sort=` is absent; the Orders list passes
-`'-createdAt -_id'` so its order is total (two orders made in the same millisecond used to come back in either
-order, and could repeat or vanish between pages).
+**same** filtered list (the order page's previous / next) gets exactly the list's rows. `advancedResults` sorts by `-createdAt -_id` by default, so every order is total: two rows made in the same
+millisecond never come back in either order. `utils/pageSize.js` is the one page size (`PAGE_SIZE` 10,
+`MAX_PAGE_SIZE` 100, `pageLimit`); hand-written lists use it and add `_id` as their last sort key.
 
 **Previous / next order** — `GET /orders/:id/neighbours` (`orders:read`, scoped; `loadScoped` runs before
 `hideVoided` so a taken-back order finds its place when the list is filtered to Taken back). It takes the

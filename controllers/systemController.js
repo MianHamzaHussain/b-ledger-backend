@@ -193,7 +193,7 @@ export const getAccessLog = asyncHandler(async (req, res) => {
   const [total, rows] = await Promise.all([
     AccessLog.countDocuments(filter),
     AccessLog.find(filter)
-      .sort({ at: -1 })
+      .sort({ at: -1, _id: -1 })
       .skip((page - 1) * limit)
       .limit(limit)
       .populate('user', 'name')

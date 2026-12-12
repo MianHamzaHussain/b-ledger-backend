@@ -1,3 +1,4 @@
+import { PAGE_SIZE } from './pageSize.js';
 import Order from '../models/Order.js';
 import Business from '../models/Business.js';
 import CourierInvoice from '../models/CourierInvoice.js';
@@ -317,7 +318,7 @@ export const invoiceMoneyAccount = async (courier, account, userId) => {
 };
 
 /** What a courier invoice settled, and what still has not been accounted for — the list on the courier's Khata page. */
-export const listCourierInvoices = async ({ courier, page = 1, limit = 20 }) => {
+export const listCourierInvoices = async ({ courier, page = 1, limit = PAGE_SIZE }) => {
   const filter = { business: courier.business, courier: courier._id };
   const [total, docs] = await Promise.all([
     CourierInvoice.countDocuments(filter),

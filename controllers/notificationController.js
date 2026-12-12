@@ -1,6 +1,7 @@
 import asyncHandler from '../middlewares/asyncHandler.js';
 import ErrorResponse from '../utils/errorResponse.js';
 import Notification from '../models/Notification.js';
+import { pageLimit } from '../utils/pageSize.js';
 
 /**
  * Notifications are business-scoped: `can('notifications', …)` sets
@@ -17,12 +18,12 @@ import Notification from '../models/Notification.js';
  */
 export const getNotifications = asyncHandler(async (req, res) => {
   const page = Math.max(1, Number(req.query.page) || 1);
-  const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 30));
+  const limit = pageLimit(req.query.limit);
   const filter = req.accessFilter || {};
 
   const total = await Notification.countDocuments(filter);
   const notes = await Notification.find(filter)
-    .sort('-createdAt')
+    .sort('-createdAt -_id')
     .skip((page - 1) * limit)
     .limit(limit)
     .lean();
