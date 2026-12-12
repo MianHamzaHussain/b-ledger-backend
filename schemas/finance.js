@@ -218,6 +218,8 @@ export const courierReceiptQuerySchema = z.object({
     .enum(['true', 'false'])
     .default('false')
     .transform(v => v === 'true'),
+  // TCS only, with statementCharges: a charge taken from the wallet (a delivery cost), or TCS owes it back.
+  statementChargesAs: z.enum(['cost', 'owed']).default('cost'),
   // PostEx only: what each Miscellaneous line is, as `<reference>:owed,<reference>:cost`. No default — a person decides.
   misc: z
     .string()

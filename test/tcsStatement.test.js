@@ -356,6 +356,33 @@ test('P8 the statement’s own charges are booked once for the account: the firs
   assert.equal(free.statementCharges.state, 'free');
 });
 
+test('P8b the statement’s own charges can be left owed back by TCS instead of a delivery cost', async () => {
+  const a = await setup();
+  await place(a, CN.sindhu, 600000);
+  const own = statement.totals.statementChargesPaisa;
+
+  const before = await books(a);
+  const preview = await view(a, { statementCharges: true, statementChargesAs: 'owed' });
+  assert.equal(preview.statementCharges.as, 'owed');
+  const out = await add(a, { statementCharges: true, statementChargesAs: 'owed' });
+
+  const after = await books(a);
+  assert.equal(after.WALLET - before.WALLET, 529316 - own, 'the wallet pays them either way');
+  assert.equal(
+    after[CODES.DELIVERY_CHARGES] - before[CODES.DELIVERY_CHARGES],
+    34684,
+    'only the parcel’s own charge is a cost'
+  );
+  const entry = await JournalEntry.findById(out.entry._id);
+  const owed = entry.lines.find(l => /owed back/.test(l.label || ''));
+  assert.equal(owed.debitPaisa, own);
+  assert.equal(String(owed.party), String(a.courier._id), 'tagged to TCS so it shows on its Khata');
+
+  await reverseEntry(out.entry._id, { userId });
+  await undoTcsStatement(out.entry._id);
+  assert.equal(await CourierStatementClaim.countDocuments(), 0, 'undo frees the claim');
+});
+
 test('P9 undoing the entry from Books puts every parcel back and the rows wait again', async () => {
   const ctx = await setup();
   const order = await place(ctx, CN.sindhu, 600000);
