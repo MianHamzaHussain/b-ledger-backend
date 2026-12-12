@@ -24,8 +24,6 @@ const SessionSchema = new mongoose.Schema(
     rotatedAt: { type: Date },
     /** The one rotated token already answered inside the grace window; a second replay of it is a copy (revoke). */
     recoveredHash: { type: String, select: false },
-    /** A session adopted from a refresh cookie issued before sessions existed. */
-    isLegacy: { type: Boolean, default: undefined },
     expiresAt: { type: Date, required: true }
   },
   { timestamps: true }

@@ -6,6 +6,24 @@ import { touchActive } from '../utils/presence.js';
 import { sessionIsLive, touchSession } from '../utils/sessions.js';
 
 /**
+ * The only routes a person with a temporary password may use. Everything else is refused until they set
+ * their own — on the server, because the screen's redirect alone can be skipped by calling the API.
+ */
+const ALLOWED_WITH_TEMPORARY_PASSWORD = new Set([
+  'GET /api/v1/auth/me',
+  'PUT /api/v1/auth/updatepassword',
+  'GET /api/v1/auth/logout'
+]);
+
+const allowedWithTemporaryPassword = req => {
+  const path = String(req.originalUrl ?? '')
+    .split('?')[0]
+    .replace(/\/+$/, '')
+    .toLowerCase();
+  return ALLOWED_WITH_TEMPORARY_PASSWORD.has(`${req.method} ${path}`);
+};
+
+/**
  * Verifies the Bearer token and loads the user WITH their role populated —
  * `can()` needs role.permissions and role.fullAccess on every request.
  */
@@ -27,7 +45,9 @@ const protect = asyncHandler(async (req, res, next) => {
     return next(new ErrorResponse('Not authorized to access this route', 401));
   }
 
-  req.user = await User.findById(decoded.id).select('+tokenVersion').populate('role');
+  req.user = await User.findById(decoded.id)
+    .select('+tokenVersion +mustChangePassword')
+    .populate('role');
 
   if (!req.user) {
     return next(new ErrorResponse('Not authorized to access this route', 401));
@@ -46,13 +66,15 @@ const protect = asyncHandler(async (req, res, next) => {
 
   // The device this token was issued to must still be signed in: signing one device out (or an
   // admin removing it) deletes its Session, and that kills its token on the very next request.
-  // A token issued before sessions existed has no `sid` and simply runs out within 15 minutes.
-  if (decoded.sid) {
-    if (!(await sessionIsLive(decoded.sid, req.user._id))) {
-      return next(new ErrorResponse('Not authorized to access this route', 401));
-    }
-    req.sid = decoded.sid;
-    touchSession(decoded.sid, req);
+  // Every token carries `sid`; one without it is refused.
+  if (!decoded.sid || !(await sessionIsLive(decoded.sid, req.user._id))) {
+    return next(new ErrorResponse('Not authorized to access this route', 401));
+  }
+  req.sid = decoded.sid;
+  touchSession(decoded.sid, req);
+
+  if (req.user.mustChangePassword && !allowedWithTemporaryPassword(req)) {
+    return next(new ErrorResponse('Change your password first.', 403));
   }
 
   touchActive(req.user.id);

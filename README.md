@@ -34,12 +34,12 @@ Node.js · Express · MongoDB · Socket.io · JWT auth.
 
 | Tool        | Version                | Notes                                                                     |
 | ----------- | ---------------------- | ------------------------------------------------------------------------- |
-| **Node.js** | **24 LTS** (`24.18.0`) | pinned in `.nvmrc` — run `nvm use`. Needs ≥ 20.6 anyway for `--env-file`. |
+| **Node.js** | **26 LTS** (`26.15.0`) | pinned in `.nvmrc` — run `nvm use`. Needs ≥ 20.6 anyway for `--env-file`. |
 | **MongoDB** | 6 or 7                 | local (`mongodb://localhost:27017`) or MongoDB Atlas.                     |
 | **Mailpit** | optional               | local email catcher for dev — SMTP `1025`, inbox `:8025`.                 |
 
 ```bash
-nvm use            # picks up .nvmrc (24.18.0)
+nvm use            # picks up .nvmrc (26.15.0)
 ```
 
 There is **no `dotenv`** — the npm scripts load env with Node's built-in
@@ -402,7 +402,7 @@ because nginx has nothing to forward to.
 One-time switch, as the deploy user, from `/var/www/sites/b-ledger-backend`:
 
 ```bash
-/usr/bin/node -v                                    # must be v24.x (the unit uses this node)
+/usr/bin/node -v                                    # must be v26.x (the unit uses this node)
 sudo install -m 644 ops/systemd/bledger-api.service /etc/systemd/system/
 sudo install -m 440 ops/systemd/bledger-api.sudoers /etc/sudoers.d/bledger-api
 sudo visudo -cf /etc/sudoers.d/bledger-api          # must say: parsed OK

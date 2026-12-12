@@ -313,30 +313,22 @@ test('the allowance can be turned off, and then any replay cuts the device off a
   }
 });
 
-test('a refresh cookie from before sessions existed adopts a session on its first refresh', async () => {
+test('a refresh cookie with no signed-in device behind it is refused and cleared', async () => {
   const user = await makeUser();
-  const legacy = await issueRefreshToken(user._id); // no session — the old way
+  const orphan = await issueRefreshToken(user._id); // no session
 
-  const { body } = await run(refreshAccessToken, {
-    cookies: { refreshToken: legacy.token },
-    headers: { 'user-agent': SAFARI_IPHONE },
-    ip: '4.4.4.4'
-  });
-
-  const [session] = await Session.find({ user: user._id });
-  assert.equal(session.isLegacy, true);
-  assert.equal(session.os, 'iPhone');
-  assert.equal(jwt.verify(body.token, process.env.JWT_SECRET).sid, String(session._id));
-  assert.equal(
-    (await RefreshToken.findOne({ user: user._id })).session.toString(),
-    String(session._id)
+  await assert.rejects(
+    run(refreshAccessToken, { cookies: { refreshToken: orphan.token } }),
+    err => err.statusCode === 401
   );
+  assert.equal(await Session.countDocuments({ user: user._id }), 0);
+  assert.equal(await RefreshToken.countDocuments({ user: user._id }), 0);
 });
 
-test('a token issued before sessions existed (no sid) still works until it expires', async () => {
+test('a token with no sid is refused', async () => {
   const user = await makeUser();
   const { err } = await runProtect(user.getSignedJwtToken());
-  assert.equal(err, undefined);
+  assert.equal(err?.statusCode, 401);
 });
 
 test('changing the password leaves exactly one session: this device', async () => {
@@ -486,12 +478,10 @@ test("a non-admin who may edit users can not touch an Admin's sign-ins", async (
   assert.equal(await Session.countDocuments({ user: admin._id }), 1, 'the Admin is untouched');
 });
 
-test('sign out everywhere also kills a token from before sessions existed', async () => {
+test('sign out everywhere kills every device', async () => {
   const { admin } = await makeStaff();
   const ali = await makeUser('ali@b-ledger.pk');
   const newer = await signIn(ali, CHROME_WIN, '1.1.1.1');
-  const legacyToken = (await User.findById(ali._id).select('+tokenVersion')).getSignedJwtToken();
-  assert.equal((await runProtect(legacyToken)).err, undefined);
 
   const { body } = await run(signOutUserEverywhere, {
     user: admin,
@@ -501,7 +491,6 @@ test('sign out everywhere also kills a token from before sessions existed', asyn
   assert.equal(body.data.signedOut, 1);
   assert.equal(await Session.countDocuments({ user: ali._id }), 0);
   assert.equal((await runProtect(newer.token)).err?.statusCode, 401);
-  assert.equal((await runProtect(legacyToken)).err?.statusCode, 401, 'the no-sid token dies too');
 });
 
 test('a bad user id is a 404, not a crash', async () => {

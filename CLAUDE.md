@@ -191,8 +191,9 @@ sanitizers, which rewrite the request in ways its UI does not expect.
 ### 5.1 `auth.js` — `protect`
 
 Verifies the Bearer token, loads the user **with `role` populated** (`can()`
-needs the grid on every request), rejects inactive accounts, and stamps audit
-fields:
+needs the grid on every request), rejects inactive accounts, requires a live device session (`sid`; a token
+without one is refused), refuses a person with a temporary password (403) on every route but `GET /auth/me`,
+`PUT /auth/updatepassword` and `GET /auth/logout` (the socket handshake too), and stamps audit fields:
 
 ```js
 if (req.method === 'POST') req.body.createdBy = req.user.id;
@@ -1093,8 +1094,8 @@ by, system }`. `by` is the token's user, never the body; a system event (the cou
   with a fresh token (`isLostResponse` / `recoverLostRotation`, logged as "refresh recovered after a lost response");
   anything older, later, or a second replay revokes the device as before. The trade: a thief who replays within that window
   gets one answer — and the owner is then signed out by the next replay, so it is noticed. Without the grace, honest phones were
-  signed out about once a day. Cookies from before sessions adopt one (`isLegacy`) on their first refresh;
-  access tokens with no `sid` simply expire within 15 minutes. Needs `TRUST_PROXY_HOPS` for the address.
+  signed out about once a day. A refresh token with no session is refused;
+  access tokens and refresh cookies with no session are refused. Needs `TRUST_PROXY_HOPS` for the address.
   **Admins** (`users:update`) have `GET /users/:id/sessions`, `DELETE /users/:id/sessions/:sid` and
   `POST /users/:id/sign-out-all` (sessions + refresh tokens + a `tokenVersion` bump); a non-admin can not
   touch an Admin's sign-ins. **A sign-in from a device this person has not used** (coarse

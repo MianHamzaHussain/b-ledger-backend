@@ -13,7 +13,6 @@ import {
   detectReuse,
   isLostResponse,
   recoverLostRotation,
-  attachSession,
   revokeRefreshToken,
   refreshCookieOptions,
   clearCookieOptions
@@ -300,13 +299,12 @@ export const refreshAccessToken = asyncHandler(async (req, res, next) => {
     return next(new ErrorResponse('Not authorized to access this route', 401));
   }
 
-  // A cookie issued before sessions existed adopts one now, so it shows up on the device list
-  // and can be signed out like any other.
-  let sessionId = rotated.sessionId;
+  // Every refresh token belongs to a signed-in device. One that does not is refused.
+  const { sessionId } = rotated;
   if (!sessionId) {
-    const session = await createSession(user._id, req, { isLegacy: true });
-    sessionId = session._id;
-    await attachSession(rotated.token, sessionId);
+    await revokeRefreshToken(rotated.token);
+    res.clearCookie(REFRESH_COOKIE, clearCookieOptions());
+    return next(new ErrorResponse('Not authorized to access this route', 401));
   }
 
   res.cookie(REFRESH_COOKIE, rotated.token, refreshCookieOptions(rotated.expiresAt));
@@ -319,18 +317,12 @@ export const refreshAccessToken = asyncHandler(async (req, res, next) => {
  * @access    Private
  *
  * Deletes this device's session (so its access token dies on the next request) and its refresh
- * token, and clears the cookie. Other devices stay signed in. A token issued before sessions existed
- * has no session to delete; for those alone the old behaviour remains (a `tokenVersion` bump), and
- * they run out within 15 minutes of the release.
+ * token, and clears the cookie. Other devices stay signed in.
  */
 export const logout = asyncHandler(async (req, res, next) => {
   await revokeRefreshToken(req.cookies?.[REFRESH_COOKIE]);
   res.clearCookie(REFRESH_COOKIE, clearCookieOptions());
-  if (req.sid) {
-    await revokeSession(req.user.id, req.sid);
-  } else {
-    await User.updateOne({ _id: req.user.id }, { $inc: { tokenVersion: 1 } });
-  }
+  await revokeSession(req.user.id, req.sid);
   res.status(200).json({ success: true, data: {} });
 });
 

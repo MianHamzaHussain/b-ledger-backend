@@ -33,10 +33,14 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
-          node-version: '24'
+          node-version-file: .nvmrc
           cache: npm
 
       - run: npm ci
+
+      # Production code: any known vulnerability fails. Build tools: high and critical fail.
+      - run: npm audit --omit=dev --audit-level=moderate
+      - run: npm audit --audit-level=high
 
       # lint + format:check + the node:test suite
       - run: npm run check
@@ -79,11 +83,17 @@ jobs:
           set -euo pipefail
           # A non-interactive SSH shell doesn't load nvm; node/npm/pm2 live there.
           export NVM_DIR="$HOME/.nvm"
-          [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh" && nvm use >/dev/null || true
+          . "$NVM_DIR/nvm.sh"
 
           cd /var/www/sites/b-ledger-backend
           # --ff-only: a server with local edits fails loudly instead of being overwritten.
           git pull --ff-only origin master
+          # Build and run must use the same Node: nvm builds, /usr/bin/node runs the service.
+          nvm install >/dev/null
+          want="v$(tr -d ' \r\n' < .nvmrc)"
+          [ "$(node -v)" = "$want" ] || { echo "nvm gave $(node -v), .nvmrc wants $want" >&2; exit 1; }
+          system="$(/usr/bin/node -v)"
+          [ "${system%%.*}" = "${want%%.*}" ] || { echo "/usr/bin/node is $system, needs ${want%%.*}" >&2; exit 1; }
           npm ci --omit=dev
           # systemd supervises the API (ops/systemd). The pm2 branch is only for a
           # server that has not been switched over yet; delete it afterwards.

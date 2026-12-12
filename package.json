@@ -6,7 +6,7 @@
   "type": "module",
   "private": true,
   "engines": {
-    "node": ">=24"
+    "node": ">=26"
   },
   "scripts": {
     "dev": "node --watch --env-file=.env server.js",
@@ -31,7 +31,8 @@
   },
   "overrides": {
     "sanitize-html": "^2.18.1",
-    "glob": "^13.0.6"
+    "glob": "^15.0.3",
+    "minimatch": "^11.0.12"
   },
   "dependencies": {
     "bcrypt": "^6.0.0",

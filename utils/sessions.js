@@ -56,7 +56,6 @@ export const listSessions = async (userId, currentSessionId) => {
       ip: s.ip,
       signedInAt: s.createdAt,
       lastActiveAt: s.lastActiveAt,
-      isLegacy: Boolean(s.isLegacy),
       isCurrent: String(s._id) === current
     }))
     .sort((a, b) => Number(b.isCurrent) - Number(a.isCurrent));

@@ -41,15 +41,20 @@ export const authenticateSocketToken = async token => {
     throw new Error('Authentication error: Invalid or expired token');
   }
 
-  const user = await User.findById(decoded.id).select('+tokenVersion').populate('role');
+  const user = await User.findById(decoded.id)
+    .select('+tokenVersion +mustChangePassword')
+    .populate('role');
   if (!user || user.status === 'inactive') {
     throw new Error('Authentication error: User not found or inactive');
   }
   if ((decoded.tokenVersion ?? 0) !== (user.tokenVersion ?? 0)) {
     throw new Error('Authentication error: Invalid or expired token');
   }
-  if (decoded.sid && !(await sessionIsLive(decoded.sid, user._id))) {
+  if (!decoded.sid || !(await sessionIsLive(decoded.sid, user._id))) {
     throw new Error('Authentication error: Invalid or expired token');
+  }
+  if (user.mustChangePassword) {
+    throw new Error('Authentication error: Change your password first');
   }
   return user;
 };
