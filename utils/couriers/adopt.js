@@ -1,9 +1,10 @@
 import Order from '../../models/Order.js';
 import logger from '../logger.js';
 import { normalizePhone } from '../phone.js';
-import { ORDER_STATUS } from '../constants.js';
+import { NOTIFICATION_TYPES, ORDER_STATUS } from '../constants.js';
 import { cityMatchKey } from '../cities.js';
 import { adapterFor } from './index.js';
+import { notify } from '../notify.js';
 
 /**
  * Take over a tracking number a person typed in by hand.
@@ -20,6 +21,8 @@ import { adapterFor } from './index.js';
  * A number that was not taken over is tried again at most once an hour.
  */
 const RETRY_MS = 60 * 60 * 1000;
+/** A typed number the courier still does not take over a day after dispatch is worth a person's look. */
+const ALERT_AFTER_MS = 24 * 60 * 60 * 1000;
 const BATCH = 20;
 const PER_RUN = 300;
 const ADOPTABLE = new Set(['postex', 'tcs']);
@@ -126,6 +129,32 @@ export const typedOrders = ({ business = null, now = Date.now() } = {}) =>
     .limit(PER_RUN);
 
 /**
+ * One bell per order and number, a day after dispatch, when the courier still does not take a typed number over.
+ * The order is claimed in one conditional write first, so two passes (or two processes) ring once.
+ */
+export const alertUnknownNumber = async (order, number, courierName, reason, now = Date.now()) => {
+  if (!order.dispatchedAt || now - new Date(order.dispatchedAt).getTime() < ALERT_AFTER_MS)
+    return false;
+  const claimed = await Order.updateOne(
+    { _id: order._id, 'adoptTry.alertedNumber': { $ne: number } },
+    { $set: { 'adoptTry.alertedAt': new Date(now), 'adoptTry.alertedNumber': number } },
+    { timestamps: false }
+  );
+  if (claimed.modifiedCount !== 1) return false;
+  const unknown = /does not know/.test(reason);
+  await notify({
+    business: order.business,
+    type: NOTIFICATION_TYPES.COURIER_ISSUE,
+    title: `Check the tracking number on #${order.orderNumber}`,
+    body: unknown
+      ? `${courierName ?? 'The courier'} does not know ${number}. Check the number, or whether it went with another courier.`
+      : `${number}: ${reason}`,
+    link: `/orders/${order._id}`
+  });
+  return true;
+};
+
+/**
  * One pass: take over every typed number that is clearly the courier's parcel. Returns the tally.
  */
 export const adoptTypedParcels = async ({ business = null } = {}) => {
@@ -142,8 +171,8 @@ export const adoptTypedParcels = async ({ business = null } = {}) => {
   for (const [courierId, list] of byCourier) {
     let api;
     let provider;
+    let party;
     try {
-      let party;
       ({ api, provider, party } = await adapterFor(courierId, { requireEnabled: false }));
       if (party.integration?.adoptTyped === false) continue;
     } catch {
@@ -188,11 +217,13 @@ export const adoptTypedParcels = async ({ business = null } = {}) => {
         });
         if (!verdict.ok) {
           tally.skipped += 1;
+          // Two fields, not the whole object: the alert's own stamp must survive the hourly retry.
           await Order.updateOne(
             { _id: o._id },
-            { $set: { adoptTry: { at: new Date(), reason: verdict.reason } } },
+            { $set: { 'adoptTry.at': new Date(), 'adoptTry.reason': verdict.reason } },
             { timestamps: false }
           );
+          await alertUnknownNumber(o, number, party?.name, verdict.reason);
           continue;
         }
         const parcel = parcels.get(number);

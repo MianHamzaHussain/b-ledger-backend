@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { connect, clear, disconnect, runHandler } from './helpers/db.js';
 import Order from '../models/Order.js';
 import Party from '../models/Party.js';
+import Notification from '../models/Notification.js';
 import { updateOrderStatus } from '../controllers/orderController.js';
 import { saveConnection } from '../controllers/courierConnectionController.js';
 import { orderStatusSchema } from '../schemas/orders.js';
@@ -182,4 +183,44 @@ test('the same judgement without the database: amount may match the COD or the t
     'no phone sent'
   );
   assert.equal(judgeParcel(order, null).ok, false);
+});
+
+test('a number the courier still does not know a day after dispatch rings the bell once', async () => {
+  const { order, courier } = await setupOrder();
+  fakePostex({ tracking: {} });
+  await dispatchTyped(order, courier, 'NOPE');
+
+  await adoptTypedParcels();
+  assert.equal(
+    await Notification.countDocuments({ type: 'courier-issue' }),
+    0,
+    'too early to worry'
+  );
+
+  const hoursAgo = h => new Date(Date.now() - h * 3600_000);
+  await Order.updateOne(
+    { _id: order._id },
+    { $set: { dispatchedAt: hoursAgo(25), 'adoptTry.at': hoursAgo(2) } }
+  );
+  await adoptTypedParcels();
+  assert.equal(await Notification.countDocuments({ type: 'courier-issue' }), 1);
+  const bell = await Notification.findOne({ type: 'courier-issue' });
+  assert.match(bell.body, /does not know NOPE/);
+  assert.equal(bell.link, `/orders/${order._id}`);
+
+  await Order.updateOne({ _id: order._id }, { $set: { 'adoptTry.at': hoursAgo(2) } });
+  await adoptTypedParcels();
+  assert.equal(await Notification.countDocuments({ type: 'courier-issue' }), 1, 'once per number');
+  assert.ok(
+    (await Order.findById(order._id)).adoptTry.alertedNumber,
+    'the stamp survives the retry'
+  );
+
+  // A corrected number clears the verdict and gets its own bell if it is wrong too.
+  await Order.updateOne(
+    { _id: order._id },
+    { $set: { trackingId: 'NOPE2', 'adoptTry.at': hoursAgo(2) } }
+  );
+  await adoptTypedParcels();
+  assert.equal(await Notification.countDocuments({ type: 'courier-issue' }), 2);
 });

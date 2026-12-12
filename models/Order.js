@@ -447,7 +447,16 @@ const OrderSchema = new mongoose.Schema(
      * a different amount…): when it was last tried and why, in plain words. Tried again at most once an hour.
      */
     adoptTry: {
-      type: new mongoose.Schema({ at: { type: Date }, reason: { type: String } }, { _id: false })
+      type: new mongoose.Schema(
+        {
+          at: { type: Date },
+          reason: { type: String },
+          // The bell for this number rang then (once per number).
+          alertedAt: { type: Date },
+          alertedNumber: { type: String }
+        },
+        { _id: false }
+      )
     },
     courierBooking: {
       type: new mongoose.Schema(
