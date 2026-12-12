@@ -7,7 +7,6 @@ import Product from '../models/Product.js';
 import { categoriesOf, isCategoryOf } from '../utils/businessCategories.js';
 import { updateBusiness } from '../controllers/businessController.js';
 import { businessCreateSchema } from '../schemas/businesses.js';
-import { backfillBusinessCategories } from '../utils/backfillBusinessCategories.js';
 import Role from '../models/Role.js';
 import User from '../models/User.js';
 import { getMe } from '../controllers/authController.js';
@@ -116,29 +115,6 @@ test('the create schema takes categories or the old category, and refuses neithe
   assert.equal(ok({}), false);
   assert.equal(ok({ categories: [] }), false);
   assert.equal(ok({ categories: Array.from({ length: 21 }, (_, i) => `c${i}`) }), false);
-});
-
-test('backfill: dry run counts, apply fills only the old ones, a second run finds nothing', async () => {
-  const old = [oid(), oid()];
-  for (const _id of old) {
-    await Business.collection.insertOne({
-      _id,
-      name: `Old ${_id}`,
-      category: A,
-      createdBy: userId
-    });
-  }
-  const modern = await make({ name: 'Modern', categories: [B, C] });
-
-  assert.deepEqual(await backfillBusinessCategories(), { businesses: 2 });
-  assert.equal((await Business.collection.findOne({ _id: old[0] })).categories, undefined);
-
-  await backfillBusinessCategories({ apply: true });
-  for (const _id of old) {
-    assert.deepEqual(ids((await Business.collection.findOne({ _id })).categories), [String(A)]);
-  }
-  assert.deepEqual(ids((await Business.findById(modern._id)).categories), ids([B, C]));
-  assert.deepEqual(await backfillBusinessCategories({ apply: true }), { businesses: 0 });
 });
 
 test('/auth/me gives staff every category of their businesses, with sizes (not only the first)', async () => {

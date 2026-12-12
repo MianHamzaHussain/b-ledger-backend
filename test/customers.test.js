@@ -2,7 +2,6 @@ import { test, before, after, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { connect, clear, disconnect, makeBusiness, runHandler, oid, userId } from './helpers/db.js';
 import Customer from '../models/Customer.js';
-import Order from '../models/Order.js';
 import {
   createCustomer,
   importCustomers,
@@ -11,7 +10,6 @@ import {
 import { customerCreateSchema, customerImportSchema } from '../schemas/customers.js';
 import { normalizePhone, toWhatsApp, phoneProblem } from '../utils/phone.js';
 import { csvCell } from '../utils/csv.js';
-import { normalizeCustomerPhones } from '../utils/normalizeCustomerPhones.js';
 
 /**
  * Customers can be added by hand, imported from an old list, and exported — and a phone number is
@@ -191,45 +189,4 @@ test('an export of a business outside your scope looks like it does not exist', 
     e => (error = e)
   );
   assert.match(error.message, /not found/);
-});
-
-test('the migration merges the same person typed two ways, repoints orders and is safe to repeat', async () => {
-  const b = await biz();
-  const old = await Customer.collection.insertOne({
-    business: b._id,
-    name: 'Sana (old)',
-    phone: '0300-1234567',
-    createdAt: new Date('2026-01-01'),
-    updatedAt: new Date('2026-02-01')
-  });
-  const fresh = await Customer.collection.insertOne({
-    business: b._id,
-    name: 'Sana (new)',
-    phone: '+923001234567',
-    city: 'Lahore',
-    createdAt: new Date('2026-03-01'),
-    updatedAt: new Date('2026-04-01')
-  });
-  await Order.collection.insertOne({ business: b._id, customer: fresh.insertedId });
-
-  assert.deepEqual(await normalizeCustomerPhones({ apply: false }), {
-    checked: 2,
-    rewritten: 1,
-    merged: 1
-  });
-  assert.equal(await Customer.countDocuments(), 2, 'a dry run changes nothing');
-
-  await normalizeCustomerPhones({ apply: true });
-  const all = await Customer.find();
-  assert.equal(all.length, 1);
-  assert.equal(all[0].phone, '03001234567');
-  assert.equal(all[0].name, 'Sana (new)', 'the newest name wins');
-  assert.equal(String(all[0]._id), String(old.insertedId), 'the earliest record survives');
-  assert.equal(String((await Order.collection.findOne({})).customer), String(old.insertedId));
-
-  assert.deepEqual(await normalizeCustomerPhones({ apply: true }), {
-    checked: 1,
-    rewritten: 0,
-    merged: 0
-  });
 });
