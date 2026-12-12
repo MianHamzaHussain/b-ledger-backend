@@ -406,10 +406,10 @@ way to fill that box is the resource's own list, the role must be given the whol
 So a picker gets its own narrow endpoint that returns only what choosing needs — never a balance,
 note or statement — and is allowed by the permission for the **task**, not the resource:
 
-| Endpoint                             | Returns                                     | Allowed with                                                               |
-| ------------------------------------ | ------------------------------------------- | -------------------------------------------------------------------------- |
-| `GET /parties/lookup?type=`          | name, phone, account id, `booksWithService` | `parties:read`, or the task's permission per type (`utils/partyLookup.js`) |
-| `GET /finance/money-accounts/lookup` | account/partner names, no balances          | `journal:read`, `orders:create`, `orders:update`                           |
+| Endpoint                             | Returns                                                                   | Allowed with                                                               |
+| ------------------------------------ | ------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| `GET /parties/lookup?type=`          | name, phone, account id, `booksWithService`, a courier's `courierService` | `parties:read`, or the task's permission per type (`utils/partyLookup.js`) |
+| `GET /finance/money-accounts/lookup` | account/partner names, no balances                                        | `journal:read`, `orders:create`, `orders:update`                           |
 
 Rules for a new picker: add the lookup beside the resource, put the permission table in code, keep
 the scope check (own business only, 404 outside it), return no money, test that a role with only the
@@ -1338,6 +1338,18 @@ delivered · cancelled · unknown`. **PostEx is read code first, words second**,
   from `server.js`), not imported, to keep the courier code free of the order controller. If a confirm
   fails the parcel simply stays ready for a person.
 
+- **A typed tracking number is checked, never trusted blindly** (`utils/couriers/trackingShape.js`). PostEx numbers are 14 digits, TCS 12.
+  Typing a number is a feature (a courier with no API, a parcel made on its portal), so a number that looks like the _other_ service's
+  is not refused: dispatch (the typed branch only) and `PUT /orders/:id/tracking` answer 400 with the sentence unless the body carries
+  `confirmOtherCourier: true`, and using it leaves one line on the order's timeline. A courier that is neither PostEx nor TCS is never
+  checked. A number the courier itself gave (`courierBooking.trackingNumber`) can not be edited by hand. A corrected number clears
+  `adoptTry`, so it is looked up on the next pass. **The bell:** when a typed number is still not taken over **24 hours** after dispatch,
+  `alertUnknownNumber` (`adopt.js`) rings `courier-issue` once per order and number (claimed in `adoptTry.alertedNumber` first; the hourly
+  retry sets `adoptTry.at` / `reason` only, so the stamp survives). Order #0751 went with TCS under a POST X swap for six days and nobody knew.
+- **The courier's service is one answer** (`Party.courierService`). A courier set as `other` can not be connected (PostEx and TCS only), and one
+  set as one service is not connected as the other (`saveConnection` says so). Once a receipt or statement is in its wallet the answer can not
+  be changed (`setCourierService`; the same answer again is fine). `GET /couriers` returns `courierService` and `courierServiceChosen` (said,
+  or only read from the name).
 - **The courier's wallet** (R9-6, `utils/courierWallet.js`). Money the courier holds for the shop — a wallet-kind money account flagged `Account.heldByCourier` (+ `courier`), **every courier has one, connected or tracked by hand** (Round 26): made in the same request that makes the courier (`createParty`
   is hand-written for this and removes the party if its wallet can not be made; `createCourier` does the same), and
   `ensureCourierWallets` fills in older couriers at boot and hourly. It never counts as the shop's own wallet money:
@@ -1386,6 +1398,9 @@ delivered · cancelled · unknown`. **PostEx is read code first, words second**,
   booked line is never booked twice (`CourierReceipt.miscellaneous[]`), and reversing the entry opens it again. Carry forward,
   Adjustment(s) and Upfront charges are still refused until seen on a real receipt. A TCS statement's page footer ("Page 2 of" and its
   total) is dropped before rows are cut (it once landed in the last row's Net cell).
+- **The TCS statement's own charges can be owed back** (`statementChargesAs=cost|owed`, default `cost`, only with `statementCharges`). `cost` is
+  the old posting (Dr Delivery charges / Cr wallet); `owed` is Dr COD receivable tagged to the courier / Cr wallet, so it stays on TCS's Khata
+  until a refund clears it — the same as a PostEx Miscellaneous line chosen "owed". The wallet pays them either way.
 - **A courier invoice is the record for what it covered** (Round 26, `utils/couriers/settledBy.js`, one rule for PostEx receipts, TCS
   statements and TCS's own payments). A COD or charge a courier invoice settled is outcome **`elsewhere`** on a later paper: nothing
   is posted (an invoice's money and receivable are one lump, so there is no per-parcel figure to top up from), the reason names the
