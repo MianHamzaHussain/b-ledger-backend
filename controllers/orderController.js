@@ -59,6 +59,7 @@ import {
   previewParcel
 } from '../utils/couriers/booking.js';
 import { adapterFor } from '../utils/couriers/index.js';
+import { otherCourierNumber } from '../utils/couriers/trackingShape.js';
 import { normalizePhone } from '../utils/phone.js';
 import { buildListFilter } from '../utils/listFilter.js';
 import { userCan } from '../utils/permissions.js';
@@ -1378,6 +1379,21 @@ export const updateOrderStatus = asyncHandler(async (req, res, next) => {
       });
     }
     if (!trackingId) return next(new ErrorResponse('Enter the courier tracking number', 400));
+    if (!req.body.bookWithCourier && !req.body.attachCourierParcel) {
+      // A typed number is the person's word. If it plainly belongs to another courier, ask once more — never block.
+      const warning = otherCourierNumber(
+        trackingId,
+        await Party.findById(courier).select('name courierService integration.provider')
+      );
+      if (warning) {
+        if (!req.body.confirmOtherCourier) return next(new ErrorResponse(warning, 400));
+        logActivity(order, req.user, {
+          kind: 'courier',
+          text: 'Number saved although it looks like another courier’s',
+          to: trackingId
+        });
+      }
+    }
     order.trackingId = trackingId;
     // From now on a failed try at the door can be logged on this parcel.
     order.attemptsTracked = true;
@@ -1626,6 +1642,32 @@ export const updateOrderTracking = asyncHandler(async (req, res, next) => {
   const order = req.resource;
 
   const trackingId = typeof req.body.trackingId === 'string' ? req.body.trackingId.trim() : '';
+  const given = order.courierBooking?.trackingNumber;
+  if (given && trackingId !== given) {
+    return next(
+      new ErrorResponse(
+        'This number came from the courier. To use another, cancel the parcel and book again.',
+        400
+      )
+    );
+  }
+  const changed = trackingId !== (order.trackingId ?? '');
+  if (changed && trackingId && order.courier) {
+    const warning = otherCourierNumber(
+      trackingId,
+      await Party.findById(order.courier).select('name courierService integration.provider')
+    );
+    if (warning) {
+      if (!req.body.confirmOtherCourier) return next(new ErrorResponse(warning, 400));
+      logActivity(order, req.user, {
+        kind: 'courier',
+        text: 'Number saved although it looks like another courier’s',
+        to: trackingId
+      });
+    }
+  }
+  // A new number is looked up on the next pass, not after the hour the old verdict waits.
+  if (changed) order.adoptTry = undefined;
   logTextChange(order, req.user, {
     kind: 'courier',
     label: 'Tracking number',
