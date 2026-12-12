@@ -862,7 +862,9 @@ export const getCourierWallet = asyncHandler(async (req, res, next) => {
   if (!wallet) return;
 
   const out = await courierWalletSummary(req.query.business, wallet);
-  const courier = await Party.findById(wallet.courier).select('name integration.provider').lean();
+  const courier = await Party.findById(wallet.courier)
+    .select('name courierService integration.provider')
+    .lean();
   res.status(200).json({
     success: true,
     data: {

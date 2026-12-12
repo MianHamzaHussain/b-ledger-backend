@@ -14,6 +14,8 @@ import CourierReceipt from '../models/CourierReceipt.js';
 import { setCourierService } from '../controllers/partyController.js';
 import { saveConnection } from '../controllers/courierConnectionController.js';
 import { listCouriers } from '../controllers/courierController.js';
+import { getCourierWallet } from '../controllers/financeController.js';
+import { courierWalletFor } from '../utils/moneyAccounts.js';
 import { courierConnectionSchema, courierServiceSchema } from '../schemas/parties.js';
 import { PARTY_TYPES } from '../utils/constants.js';
 
@@ -95,4 +97,25 @@ test('the service stays once its wallet holds a receipt or statement, and the sa
   assert.equal((await Party.findById(courier._id)).courierService, 'postex');
   const same = await change('postex');
   assert.equal(same.status, 200);
+});
+
+test('the wallet page reads the courier’s saved answer, so a hand-tracked courier is not asked again', async () => {
+  const biz = await makeBusiness();
+  const courier = await makeParty(biz._id, PARTY_TYPES.COURIER, {
+    name: 'Sky Net',
+    courierService: 'other'
+  });
+  const wallet = await courierWalletFor(biz._id, courier, userId);
+  const { body } = await runHandler(getCourierWallet, {
+    user: admin,
+    query: { business: String(biz._id), account: String(wallet._id) }
+  });
+  assert.equal(body.data.provider, 'other');
+  const unsaid = await makeParty(biz._id, PARTY_TYPES.COURIER, { name: 'Leopards' });
+  const w2 = await courierWalletFor(biz._id, unsaid, userId);
+  const again = await runHandler(getCourierWallet, {
+    user: admin,
+    query: { business: String(biz._id), account: String(w2._id) }
+  });
+  assert.equal(again.body.data.provider, null, 'nobody has said: still asked');
 });
