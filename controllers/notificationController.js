@@ -1,3 +1,4 @@
+import Business from '../models/Business.js';
 import asyncHandler from '../middlewares/asyncHandler.js';
 import ErrorResponse from '../utils/errorResponse.js';
 import Notification from '../models/Notification.js';
@@ -29,8 +30,18 @@ export const getNotifications = asyncHandler(async (req, res) => {
     .lean();
   const uid = String(req.user.id);
 
+  // The bell labels each row with its business, so it needs no list of every business.
+  const names = new Map(
+    (
+      await Business.find({ _id: { $in: notes.map(n => n.business) } })
+        .select('name')
+        .lean()
+    ).map(b => [String(b._id), b.name])
+  );
+
   const data = notes.map(({ readBy, ...n }) => ({
     ...n,
+    businessName: names.get(String(n.business)),
     isRead: (readBy || []).map(String).includes(uid)
   }));
 

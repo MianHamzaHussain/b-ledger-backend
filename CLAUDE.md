@@ -406,10 +406,11 @@ way to fill that box is the resource's own list, the role must be given the whol
 So a picker gets its own narrow endpoint that returns only what choosing needs — never a balance,
 note or statement — and is allowed by the permission for the **task**, not the resource:
 
-| Endpoint                             | Returns                                                                   | Allowed with                                                               |
-| ------------------------------------ | ------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
-| `GET /parties/lookup?type=`          | name, phone, account id, `booksWithService`, a courier's `courierService` | `parties:read`, or the task's permission per type (`utils/partyLookup.js`) |
-| `GET /finance/money-accounts/lookup` | account/partner names, no balances                                        | `journal:read`, `orders:create`, `orders:update`                           |
+| Endpoint                             | Returns                                                                   | Allowed with                                                                                 |
+| ------------------------------------ | ------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `GET /parties/lookup?type=`          | name, phone, account id, `booksWithService`, a courier's `courierService` | `parties:read`, or the task's permission per type (`utils/partyLookup.js`)                   |
+| `GET /businesses/lookup`, `/:id`     | name, logo, colour (and, by id, categories with sizes)                    | any signed-in user, own businesses only (all for Admin); the deliberate exception to `can()` |
+| `GET /finance/money-accounts/lookup` | account/partner names, no balances                                        | `journal:read`, `orders:create`, `orders:update`                                             |
 
 Rules for a new picker: add the lookup beside the resource, put the permission table in code, keep
 the scope check (own business only, 404 outside it), return no money, test that a role with only the
