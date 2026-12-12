@@ -785,6 +785,10 @@ once, when the article made from them sells.
 - **Undo:** only a material's latest purchase or adjustment can be undone, on the
   material. Material entries are never reversed from the journal.
 - **Correcting a closed batch** keeps its material lines exactly as they were (§10.2i).
+- **Draft batches are shown, not held** (Round 27). `utils/materialHolds.js` works out what open drafts will use, on read and
+  never stored: the list gives `onDrafts`, a material also `draftBatches` (ten, plus `moreDrafts`), a batch's material
+  `onOtherDrafts`. Free to use (`stock − onDrafts`) is worked out on the screen and may be negative. A draft never reserves:
+  closing stays first come, first served, all or nothing. Do not turn this into a hold without deciding to.
 - **Permission:** `materials` covers quantities. Prices are cost fields, hidden
   without "See costs & profit".
 - **Counted once — enforced.** What goods cost to make has exactly one way into

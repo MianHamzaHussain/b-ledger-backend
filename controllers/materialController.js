@@ -1,3 +1,4 @@
+import { onDraftsFor, draftBatchesFor } from '../utils/materialHolds.js';
 import mongoose from 'mongoose';
 import Material from '../models/Material.js';
 import MaterialMove from '../models/MaterialMove.js';
@@ -40,7 +41,16 @@ const saveUnique = async save => {
  * @route  GET /api/v1/materials  (materials:read — scoped)
  */
 export const getMaterials = asyncHandler(async (req, res) => {
-  res.status(200).json(res.advancedResults);
+  const rows = res.advancedResults.data;
+  // One aggregation for the whole page, never one per row.
+  const onDrafts = await onDraftsFor(
+    [...new Set(rows.map(m => String(m.business)))],
+    rows.map(m => m._id)
+  );
+  res.status(200).json({
+    ...res.advancedResults,
+    data: rows.map(m => ({ ...m.toJSON(), onDrafts: onDrafts.get(String(m._id)) ?? 0 }))
+  });
 });
 
 /**
@@ -76,7 +86,21 @@ export const getMaterial = asyncHandler(async (req, res) => {
     .limit(200)
     .populate(MOVE_POPULATE)
     .lean();
-  res.status(200).json({ success: true, data: { ...req.resource.toJSON(), moves } });
+  const { business, _id } = req.resource;
+  const [onDrafts, drafts] = await Promise.all([
+    onDraftsFor([business], [_id]),
+    draftBatchesFor(business, _id)
+  ]);
+  res.status(200).json({
+    success: true,
+    data: {
+      ...req.resource.toJSON(),
+      moves,
+      onDrafts: onDrafts.get(String(_id)) ?? 0,
+      draftBatches: drafts.batches,
+      moreDrafts: drafts.more
+    }
+  });
 });
 
 /**

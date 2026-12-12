@@ -1,3 +1,4 @@
+import { onDraftsFor } from '../utils/materialHolds.js';
 import mongoose from 'mongoose';
 import ProductionBatch from '../models/ProductionBatch.js';
 import Material from '../models/Material.js';
@@ -326,7 +327,16 @@ export const getBatches = asyncHandler(async (req, res) => {
  * @route  GET /api/v1/production/:id  (production:read — scoped)
  */
 export const getBatch = asyncHandler(async (req, res) => {
-  res.status(200).json({ success: true, data: await req.resource.populate(DETAIL_POPULATE) });
+  const batch = (await req.resource.populate(DETAIL_POPULATE)).toJSON();
+  // What other drafts will take of each material this one uses.
+  const materials = batch.lines.flatMap(l => l.costLines.map(c => c.material)).filter(Boolean);
+  const others = await onDraftsFor(
+    [batch.business?._id ?? batch.business],
+    materials.map(m => m._id),
+    { exceptBatch: batch._id }
+  );
+  for (const material of materials) material.onOtherDrafts = others.get(String(material._id)) ?? 0;
+  res.status(200).json({ success: true, data: batch });
 });
 
 /**
