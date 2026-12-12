@@ -9,6 +9,7 @@ import { PROVIDER_FORMS } from '../utils/couriers/index.js';
 import { createCourier } from '../utils/couriers/setup.js';
 import { ORDER_STATUS, PARTY_TYPES } from '../utils/constants.js';
 import { connectionView } from '../utils/couriers/connectionView.js';
+import { courierServiceOf } from '../utils/couriers/service.js';
 
 /**
  * The Couriers tab: one place to add a courier and see how each is connected. A courier is still a Khata party —
@@ -54,6 +55,9 @@ export const listCouriers = asyncHandler(async (req, res) => {
       note: c.note ?? null,
       isActive: c.isActive,
       connection: connectionView(c),
+      // Whose paper this courier uses, and whether a person (or a connection) said so rather than its name.
+      courierService: courierServiceOf(c),
+      courierServiceChosen: Boolean(c.courierService || c.integration?.provider),
       balance: fromPaisa(balances[String(c._id)] || 0),
       parcelsOut: outBy.get(String(c._id)) ?? 0,
       wallet: wallet ? { _id: wallet._id, name: wallet.name } : null

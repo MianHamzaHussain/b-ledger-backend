@@ -45,6 +45,16 @@ export const saveConnection = asyncHandler(async (req, res) => {
   let { autoConfirm } = req.body;
   const { recordPayments, adoptTyped, extraTaxChoice } = req.body;
   const chosen = provider ?? party.integration?.provider;
+  // What the person said this courier is stays the one answer: another courier has no service to connect to, and
+  // a courier set as one service is not connected as the other.
+  if (provider && party.courierService && party.courierService !== provider) {
+    throw new ErrorResponse(
+      party.courierService === 'other'
+        ? `${party.name} is set as another courier, which B Ledger can not connect. Change it to PostEx or TCS first.`
+        : `${party.name} is set as ${party.courierService === 'tcs' ? 'TCS' : 'PostEx'}. Change that first to connect it to ${provider === 'tcs' ? 'TCS' : 'PostEx'}.`,
+      400
+    );
+  }
   // PostEx has one key; TCS signs in with four values, kept together as one encrypted secret.
   if (credentials && chosen !== 'tcs') {
     throw new ErrorResponse(

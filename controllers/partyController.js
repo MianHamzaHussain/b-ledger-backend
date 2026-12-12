@@ -1,4 +1,5 @@
 import Party from '../models/Party.js';
+import CourierReceipt from '../models/CourierReceipt.js';
 import JournalEntry from '../models/JournalEntry.js';
 import Order from '../models/Order.js';
 import Business from '../models/Business.js';
@@ -150,6 +151,19 @@ export const setCourierService = asyncHandler(async (req, res, next) => {
     return next(
       new ErrorResponse(
         `This courier is connected to ${party.integration.provider === 'tcs' ? 'TCS' : 'PostEx'}, so that is its service`,
+        400
+      )
+    );
+  }
+  if (party.courierService === req.body.courierService) {
+    return res.status(200).json({ success: true, data: party });
+  }
+  // Its wallet already holds this service's paper: changing the answer would read that paper wrongly.
+  const paper = await CourierReceipt.findOne({ courier: party._id }).select('provider');
+  if (paper) {
+    return next(
+      new ErrorResponse(
+        `Its wallet already holds a ${paper.provider === 'tcs' ? 'TCS statement' : 'PostEx receipt'}. It stays ${paper.provider === 'tcs' ? 'TCS' : 'PostEx'}.`,
         400
       )
     );

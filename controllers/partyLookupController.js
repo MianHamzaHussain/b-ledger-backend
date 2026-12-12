@@ -3,6 +3,7 @@ import asyncHandler from '../middlewares/asyncHandler.js';
 import ErrorResponse from '../utils/errorResponse.js';
 import { lookupScope } from '../utils/partyLookup.js';
 import { PARTY_TYPES } from '../utils/constants.js';
+import { courierServiceOf } from '../utils/couriers/service.js';
 
 const MAX = 20;
 const escape = text => String(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -37,7 +38,7 @@ export const lookupParties = asyncHandler(async (req, res, next) => {
 
   // One extra row says whether another page exists, without a second count query.
   const found = await Party.find(find)
-    .select('name phone accountId type integration.isEnabled')
+    .select('name phone accountId type courierService integration.isEnabled integration.provider')
     .sort('name _id')
     .skip((page - 1) * limit)
     .limit(limit + 1)
@@ -53,7 +54,10 @@ export const lookupParties = asyncHandler(async (req, res, next) => {
     accountId: p.accountId,
     // Whether dispatching books with the courier's own service — all the dispatch screen needs to know.
     ...(p.type === PARTY_TYPES.COURIER
-      ? { booksWithService: Boolean(p.integration?.isEnabled) }
+      ? {
+          booksWithService: Boolean(p.integration?.isEnabled),
+          courierService: courierServiceOf(p)
+        }
       : {})
   }));
   res.status(200).json({ success: true, count: data.length, pagination, data });

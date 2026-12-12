@@ -269,7 +269,8 @@ export const planTcsStatement = async ({
   statement,
   wallet = null,
   taxChoice = 'owed',
-  statementCharges = false
+  statementCharges = false,
+  statementChargesAs = 'cost'
 }) => {
   if (!TAX_CHOICES.includes(taxChoice))
     throw new ErrorResponse('Choose what to do with the extra tax', 400);
@@ -604,7 +605,23 @@ export const planTcsStatement = async ({
     roundingPaisa,
     lines: []
   };
-  if (statementPart.wanted) {
+  statementPart.as = statementChargesAs === 'owed' ? 'owed' : 'cost';
+  if (statementPart.wanted && statementPart.as === 'owed') {
+    // TCS owes it back: it stays on TCS's account in Khata, tagged to the courier, like PostEx's "owed" lines.
+    post(
+      statementPart.lines,
+      R._id,
+      statement.totals.statementChargesPaisa,
+      `TCS statement charges, owed back · ${invoice}`,
+      courier._id
+    );
+    post(
+      statementPart.lines,
+      wallet?._id ?? null,
+      -statement.totals.statementChargesPaisa,
+      `TCS statement charges · ${invoice}`
+    );
+  } else if (statementPart.wanted) {
     to_(
       statementPart.lines,
       DC._id,
@@ -935,6 +952,7 @@ export const presentTcsPlan = (plan, statement, entry = null) => ({
   },
   statementCharges: {
     state: plan.statementCharges.state,
+    as: plan.statementCharges.as,
     amount: fromPaisa(plan.statementCharges.paisa),
     notice: fromPaisa(plan.statementCharges.noticePaisa),
     rounding: fromPaisa(plan.statementCharges.roundingPaisa)

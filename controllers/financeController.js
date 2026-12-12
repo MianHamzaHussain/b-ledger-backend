@@ -1106,7 +1106,8 @@ export const previewCourierReceipt = asyncHandler(async (req, res, next) => {
       courier,
       statement: file.statement,
       taxChoice: req.query.taxChoice,
-      statementCharges: req.query.statementCharges
+      statementCharges: req.query.statementCharges,
+      statementChargesAs: req.query.statementChargesAs
     });
     return res.status(200).json({ success: true, data: presentTcsPlan(plan, file.statement) });
   }
@@ -1136,6 +1137,7 @@ export const addCourierReceipt = asyncHandler(async (req, res, next) => {
       statement: file.statement,
       taxChoice: req.query.taxChoice,
       statementCharges: req.query.statementCharges,
+      statementChargesAs: req.query.statementChargesAs,
       userId: req.user.id
     });
     // Everything on the statement was already recorded by a courier invoice: nothing was added, which is not an error.

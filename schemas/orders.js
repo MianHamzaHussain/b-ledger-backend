@@ -120,6 +120,8 @@ export const orderStatusSchema = z.object({
     .trim()
     .max(250, 'Keep the courier message under 250 characters')
     .optional(),
+  /** Dispatch with a typed number: the person confirmed it although it looks like another courier's. */
+  confirmOtherCourier: z.boolean().optional(),
   /** Dispatch: use a parcel already made on the courier's own site (its tracking number). */
   attachCourierParcel: z.string().trim().min(3).max(60).optional(),
   /** Dispatch: we deliver it ourselves — instead of a courier. Needs `deliveredBy`. */
@@ -423,7 +425,9 @@ export const orderComingBackSchema = z.object({
 });
 
 export const orderTrackingSchema = z.object({
-  trackingId: z.string().optional()
+  trackingId: z.string().optional(),
+  /** The person confirmed a number that looks like another courier's. */
+  confirmOtherCourier: z.boolean().optional()
 });
 
 export const orderCreditSchema = z.object({
