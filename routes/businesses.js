@@ -3,9 +3,18 @@ import { protect } from '../middlewares/auth.js';
 import { can, loadScoped } from '../middlewares/permissions.js';
 import advancedResults from '../middlewares/advancedResults.js';
 import { BUSINESS_LIST_FIELDS } from '../utils/businessListFields.js';
-import { validate } from '../middlewares/validate.js';
+import { validate, validateQuery } from '../middlewares/validate.js';
+import {
+  ownBusinessesOnly,
+  lookupBusinesses,
+  lookupBusiness
+} from '../controllers/businessLookupController.js';
 import Business from '../models/Business.js';
-import { businessCreateSchema, businessUpdateSchema } from '../schemas/businesses.js';
+import {
+  businessCreateSchema,
+  businessUpdateSchema,
+  businessLookupQuerySchema
+} from '../schemas/businesses.js';
 import {
   getBusinesses,
   getBusiness,
@@ -26,6 +35,36 @@ const adminOnlyFields =
   };
 
 router.use(protect);
+
+/**
+ * @swagger
+ * /businesses/lookup:
+ *   get:
+ *     summary: Pick a business by name (any signed-in user, own businesses only)
+ *     tags: [Businesses]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: query, name: search, schema: { type: string } }
+ *       - { in: query, name: page, schema: { type: integer } }
+ *     responses:
+ *       200: { description: "_id, name, logo, brandColor" }
+ * /businesses/lookup/{id}:
+ *   get:
+ *     summary: One business the person may work in
+ *     tags: [Businesses]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters: [{ in: path, name: id, required: true, schema: { type: string } }]
+ *     responses:
+ *       200: { description: Name, logo, colour and categories with their sizes }
+ *       404: { description: Not found or not yours }
+ */
+router.get(
+  '/lookup',
+  validateQuery(businessLookupQuerySchema),
+  ownBusinessesOnly,
+  lookupBusinesses
+);
+router.get('/lookup/:id', ownBusinessesOnly, lookupBusiness);
 
 /**
  * @swagger

@@ -36,6 +36,16 @@ export const SCOPES = ['all', 'own'];
  *              orders" a one-line declaration instead of per-controller logic.
  */
 export const RESOURCES = {
+  settings: {
+    label: 'App settings',
+    description:
+      'App-wide settings such as two-step sign-in. They change how everyone signs in, so give this only to someone you trust with that.',
+    can: {
+      read: 'see the app settings',
+      update: 'change the app settings'
+    },
+    scopable: false
+  },
   users: {
     label: 'Users',
     description:

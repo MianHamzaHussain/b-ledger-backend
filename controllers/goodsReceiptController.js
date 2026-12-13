@@ -15,6 +15,7 @@ import {
   returnableOf,
   undoReceipt
 } from '../utils/goodsReceipt.js';
+import { pageLimit } from '../utils/pageSize.js';
 
 const DETAIL_POPULATE = [{ path: 'party', select: 'name phone type' }];
 
@@ -64,7 +65,7 @@ export const getReceiptSuppliers = asyncHandler(async (req, res, next) => {
   if (!mongoose.isValidObjectId(business))
     return next(new ErrorResponse('Business not found', 404));
 
-  const limit = Math.min(Math.max(Number(req.query.limit) || 5, 1), 50);
+  const limit = pageLimit(req.query.limit);
   const page = Math.max(Number(req.query.page) || 1, 1);
   const needle = String(search ?? '').trim();
 
@@ -85,7 +86,7 @@ export const getReceiptSuppliers = asyncHandler(async (req, res, next) => {
     ...(needle
       ? [{ $match: { 'party.name': { $regex: escapeRegex(needle), $options: 'i' } } }]
       : []),
-    { $sort: { lastDeliveryAt: -1, _id: 1 } },
+    { $sort: { lastDeliveryAt: -1, _id: -1 } },
     {
       $facet: {
         rows: [{ $skip: (page - 1) * limit }, { $limit: limit }],

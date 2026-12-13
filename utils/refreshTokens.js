@@ -111,10 +111,6 @@ export const recoverLostRotation = async (session, presented) => {
   return { userId: session.user, sessionId: session._id, ...next };
 };
 
-/** Tie an already-issued refresh token to a session (a legacy cookie adopted on its first refresh). */
-export const attachSession = (token, sessionId) =>
-  RefreshToken.updateOne({ tokenHash: sha256(token) }, { $set: { session: sessionId } });
-
 /** Drop a specific refresh token (logout). Safe to call with undefined. */
 export const revokeRefreshToken = async presented => {
   if (presented) await RefreshToken.deleteOne({ tokenHash: sha256(presented) });

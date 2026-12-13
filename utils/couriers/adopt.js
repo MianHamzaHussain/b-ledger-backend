@@ -154,6 +154,181 @@ export const alertUnknownNumber = async (order, number, courierName, reason, now
   return true;
 };
 
+/** `unknown` when the courier does not have the number at all; `mismatch` when it is another parcel. */
+const stateOf = verdict => (/does not know/.test(verdict.reason) ? 'unknown' : 'mismatch');
+
+/** How many other orders already carry each of these numbers as a followed parcel. */
+const takenBy = async (numbers, exceptIds) => {
+  const taken = await Order.find({
+    'courierBooking.trackingNumber': { $in: numbers },
+    _id: { $nin: exceptIds }
+  }).select('courierBooking.trackingNumber');
+  const counts = new Map();
+  for (const t of taken) {
+    const n = t.courierBooking.trackingNumber;
+    counts.set(n, (counts.get(n) ?? 0) + 1);
+  }
+  return counts;
+};
+
+const judgeFor = provider => (provider === 'tcs' ? judgeTcsParcel : judgeParcel);
+
+/** A courier that hangs must not hang a person's screen. */
+const CHECK_TIMEOUT_MS = 8000;
+const withTimeout = (promise, ms = CHECK_TIMEOUT_MS) => {
+  let timer;
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('The courier did not answer')), ms);
+    })
+  ]).finally(() => clearTimeout(timer));
+};
+
+/** How many dispatched orders have this number typed, this one included. */
+const typedOnCount = async (order, courierId, number) =>
+  1 +
+  (await Order.countDocuments({
+    _id: { $ne: order._id },
+    courier: courierId,
+    status: ORDER_STATUS.DISPATCHED,
+    trackingId: number,
+    'courierBooking.trackingNumber': { $exists: false }
+  }));
+
+/**
+ * The verdict for one number, **without writing anything** — asked before an order is saved.
+ * `{ state: 'found' | 'unknown' | 'mismatch', reason? }`; throws when the courier does not answer.
+ */
+export const judgeNumber = async (order, number, { api, provider, courierId }) => {
+  const rows = await withTimeout(api.trackBulk([number]));
+  const parcel = rows.find(r => r.found !== false && r.trackingNumber === number);
+  const taken = await takenBy([number], [order._id]);
+  const verdict = judgeFor(provider)(order, parcel, {
+    others: taken.get(number) ?? 0,
+    typedOn: await typedOnCount(order, courierId, number)
+  });
+  return verdict.ok ? { state: 'found' } : { state: stateOf(verdict), reason: verdict.reason };
+};
+
+/**
+ * Judge a group of dispatched orders against what the courier answered and act on it: follow the parcel,
+ * or keep the reason on the order (and ring once, a day after dispatch). One result per order.
+ */
+const judgeAndAdopt = async (group, rows, { provider, party, typed }) => {
+  const numberOf = o => o.trackingId.trim();
+  const parcels = new Map(rows.filter(r => r.found !== false).map(r => [r.trackingNumber, r]));
+  const takenCount = await takenBy(
+    group.map(numberOf),
+    group.map(o => o._id)
+  );
+
+  const results = [];
+  for (const o of group) {
+    const number = numberOf(o);
+    const verdict = judgeFor(provider)(o, parcels.get(number), {
+      others: takenCount.get(number) ?? 0,
+      typedOn: typed.get(number)
+    });
+    if (!verdict.ok) {
+      // Two fields, not the whole object: the alert's own stamp must survive the hourly retry.
+      await Order.updateOne(
+        { _id: o._id },
+        { $set: { 'adoptTry.at': new Date(), 'adoptTry.reason': verdict.reason } },
+        { timestamps: false }
+      );
+      await alertUnknownNumber(o, number, party?.name, verdict.reason);
+      results.push({ order: o, state: stateOf(verdict), reason: verdict.reason });
+      continue;
+    }
+    const parcel = parcels.get(number);
+    // The condition keeps two passes (or a person booking at the same moment) from both writing.
+    const done = await Order.updateOne(
+      {
+        _id: o._id,
+        status: ORDER_STATUS.DISPATCHED,
+        'courierBooking.trackingNumber': { $exists: false }
+      },
+      {
+        $set: {
+          courierBooking: {
+            provider,
+            trackingNumber: number,
+            bookedAt: o.dispatchedAt ?? new Date(),
+            courierStatus: parcel.status,
+            courierStatusAt: new Date()
+          },
+          attemptsTracked: true
+        },
+        // The courier's own stage takes over from a person's "coming back" mark.
+        $unset: { adoptTry: 1, comingBack: 1 },
+        $push: {
+          activity: {
+            kind: 'booking',
+            text: 'Found this parcel at the courier and started following it',
+            to: number,
+            at: new Date(),
+            system: true
+          }
+        }
+      },
+      { timestamps: false }
+    );
+    results.push({ order: o, state: done.modifiedCount ? 'followed' : 'taken-meanwhile' });
+  }
+  return results;
+};
+
+/** The service's name as the screen says it. */
+export const serviceName = provider => (provider === 'tcs' ? 'TCS' : 'PostEx');
+
+/**
+ * The courier's connection for a typed-number check, or why there is none to ask
+ * (hand-tracked, not connected, another service, or following typed numbers switched off).
+ */
+export const checkableCourier = async courierId => {
+  try {
+    const found = await adapterFor(courierId, { requireEnabled: false });
+    if (!ADOPTABLE.has(found.provider)) return { why: 'This courier is tracked by hand' };
+    if (found.party.integration?.adoptTyped === false) {
+      return { why: 'Following typed tracking numbers is switched off for this courier' };
+    }
+    return found;
+  } catch {
+    return { why: 'This courier is tracked by hand' };
+  }
+};
+
+/**
+ * Follow a saved order's typed number right now instead of waiting for the next pass.
+ * Never throws for the courier: no answer is `not-checked` and nothing is written.
+ */
+export const checkTypedNow = async orderId => {
+  const order = await Order.findById(orderId);
+  const notChecked = why => ({ state: 'not-checked', why });
+  if (!order || order.status !== ORDER_STATUS.DISPATCHED || !order.courier) {
+    return notChecked('Only a dispatched courier parcel is checked');
+  }
+  const number = order.trackingId?.trim();
+  if (!number) return notChecked('There is no tracking number');
+  if (order.courierBooking?.trackingNumber) return notChecked('This parcel is already followed');
+  const link = await checkableCourier(order.courier);
+  if (link.why) return notChecked(link.why);
+
+  let rows;
+  try {
+    rows = await withTimeout(link.api.trackBulk([number]));
+  } catch {
+    return notChecked(
+      `${serviceName(link.provider)} did not answer. It will be checked again within 10 minutes.`
+    );
+  }
+  const typed = new Map([[number, await typedOnCount(order, order.courier, number)]]);
+  const [result] = await judgeAndAdopt([order], rows, { ...link, typed });
+  if (result.state === 'taken-meanwhile') return { state: 'followed' };
+  return { state: result.state, ...(result.reason ? { reason: result.reason } : {}) };
+};
+
 /**
  * One pass: take over every typed number that is clearly the courier's parcel. Returns the tally.
  */
@@ -196,70 +371,10 @@ export const adoptTypedParcels = async ({ business = null } = {}) => {
         logger.warn({ err: err.message }, 'typed tracking numbers not checked');
         continue;
       }
-      const parcels = new Map(rows.filter(r => r.found !== false).map(r => [r.trackingNumber, r]));
-      const taken = await Order.find({
-        'courierBooking.trackingNumber': { $in: numbers },
-        _id: { $nin: group.map(o => o._id) }
-      }).select('courierBooking.trackingNumber');
-      const takenCount = new Map();
-      for (const t of taken) {
-        const n = t.courierBooking.trackingNumber;
-        takenCount.set(n, (takenCount.get(n) ?? 0) + 1);
-      }
-
-      for (const o of group) {
+      for (const result of await judgeAndAdopt(group, rows, { provider, party, typed })) {
         tally.checked += 1;
-        const number = numberOf(o);
-        const judge = provider === 'tcs' ? judgeTcsParcel : judgeParcel;
-        const verdict = judge(o, parcels.get(number), {
-          others: takenCount.get(number) ?? 0,
-          typedOn: typed.get(number)
-        });
-        if (!verdict.ok) {
-          tally.skipped += 1;
-          // Two fields, not the whole object: the alert's own stamp must survive the hourly retry.
-          await Order.updateOne(
-            { _id: o._id },
-            { $set: { 'adoptTry.at': new Date(), 'adoptTry.reason': verdict.reason } },
-            { timestamps: false }
-          );
-          await alertUnknownNumber(o, number, party?.name, verdict.reason);
-          continue;
-        }
-        const parcel = parcels.get(number);
-        // The condition keeps two passes (or a person booking at the same moment) from both writing.
-        const done = await Order.updateOne(
-          {
-            _id: o._id,
-            status: ORDER_STATUS.DISPATCHED,
-            'courierBooking.trackingNumber': { $exists: false }
-          },
-          {
-            $set: {
-              courierBooking: {
-                provider,
-                trackingNumber: number,
-                bookedAt: o.dispatchedAt ?? new Date(),
-                courierStatus: parcel.status,
-                courierStatusAt: new Date()
-              },
-              attemptsTracked: true
-            },
-            // The courier's own stage takes over from a person's "coming back" mark.
-            $unset: { adoptTry: 1, comingBack: 1 },
-            $push: {
-              activity: {
-                kind: 'booking',
-                text: 'Found this parcel at the courier and started following it',
-                to: number,
-                at: new Date(),
-                system: true
-              }
-            }
-          },
-          { timestamps: false }
-        );
-        if (done.modifiedCount) tally.adopted += 1;
+        if (result.state === 'followed') tally.adopted += 1;
+        else if (result.state !== 'taken-meanwhile') tally.skipped += 1;
       }
     }
   }

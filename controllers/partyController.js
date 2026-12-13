@@ -6,7 +6,7 @@ import Business from '../models/Business.js';
 import asyncHandler from '../middlewares/asyncHandler.js';
 import ErrorResponse from '../utils/errorResponse.js';
 import { createCrudHandlers } from '../utils/crudController.js';
-import { partyBalancesByIds, partyStatement, postEntry } from '../utils/ledger.js';
+import { partyBalancesByIds, partyStatement, postEntry, subledgerPage } from '../utils/ledger.js';
 import { ensureChart } from '../utils/chartOfAccounts.js';
 import { partyLedgerReport } from '../utils/reports.js';
 import { partyTransactionLines, allocateCustomerPayment } from '../utils/partyPosting.js';
@@ -191,17 +191,11 @@ export const getParties = asyncHandler(async (req, res) => {
   res.status(200).json(result);
 });
 
-/**
- * @desc   A party's full statement — every line touching them, running balance
- * @route  GET /api/v1/parties/:id/statement  (parties:read — scoped)
- */
-export const getPartyStatement = asyncHandler(async (req, res) => {
-  // loadScoped set req.resource, so scope (404-not-403) is already enforced.
-  const party = req.resource;
-  const { rows, balancePaisa } = await partyStatement(party.business, party._id);
-  await enrichOrderRows(party.business, rows);
+/** Statement rows as the app shows them: order breakdown, what has been undone, and rupees. */
+const presentRows = async (business, rows) => {
+  await enrichOrderRows(business, rows);
 
-  // Which rows have been undone, and which can still be — one query for the page.
+  // Which rows have been undone, and which can still be — one query for the load.
   const undone = new Set(
     (
       await JournalEntry.find({ reversalOf: { $in: [...new Set(rows.map(r => r.entry))] } })
@@ -210,22 +204,59 @@ export const getPartyStatement = asyncHandler(async (req, res) => {
     ).map(r => String(r.reversalOf))
   );
 
+  return rows.map(r => ({
+    ...r,
+    isReversal: Boolean(r.reversalOf),
+    reversed: undone.has(String(r.entry)),
+    canReverse:
+      KHATA_REVERSIBLE.has(r.source?.kind) && !r.reversalOf && !undone.has(String(r.entry)),
+    debit: fromPaisa(r.debitPaisa),
+    credit: fromPaisa(r.creditPaisa),
+    balance: fromPaisa(r.balancePaisa)
+  }));
+};
+
+/**
+ * @desc   A party's full statement — every line touching them, running balance
+ * @route  GET /api/v1/parties/:id/statement  (parties:read — scoped)
+ */
+export const getPartyStatement = asyncHandler(async (req, res) => {
+  // loadScoped set req.resource, so scope (404-not-403) is already enforced.
+  const party = req.resource;
+  const { rows, balancePaisa } = await partyStatement(party.business, party._id);
+
   res.status(200).json({
     success: true,
     data: {
       party,
       balance: fromPaisa(balancePaisa),
       balancePaisa,
-      rows: rows.map(r => ({
-        ...r,
-        isReversal: Boolean(r.reversalOf),
-        reversed: undone.has(String(r.entry)),
-        canReverse:
-          KHATA_REVERSIBLE.has(r.source?.kind) && !r.reversalOf && !undone.has(String(r.entry)),
-        debit: fromPaisa(r.debitPaisa),
-        credit: fromPaisa(r.creditPaisa),
-        balance: fromPaisa(r.balancePaisa)
-      }))
+      rows: await presentRows(party.business, rows)
+    }
+  });
+});
+
+/**
+ * @desc   A party's statement newest first, ten rows at a time, by "older than this"
+ * @route  GET /api/v1/parties/:id/statement/entries?before=&limit=  (parties:read — scoped)
+ */
+export const getPartyStatementEntries = asyncHandler(async (req, res) => {
+  const party = req.resource;
+  const { rows, balancePaisa, nextCursor } = await subledgerPage(
+    party.business,
+    'party',
+    party._id,
+    req.query
+  );
+  const presented = await presentRows(party.business, rows);
+  res.status(200).json({
+    success: true,
+    data: {
+      party,
+      balance: fromPaisa(balancePaisa),
+      balancePaisa,
+      rows: presented.map(r => ({ ...r, balanceAfter: r.balance })),
+      nextCursor
     }
   });
 });

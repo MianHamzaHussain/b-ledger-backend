@@ -3,6 +3,7 @@ import JournalEntry from '../models/JournalEntry.js';
 import PeriodLock from '../models/PeriodLock.js';
 import ErrorResponse from './errorResponse.js';
 import { pakistanDay } from './pakistanDay.js';
+import { PAGE_SIZE } from './pageSize.js';
 
 const toId = value => new mongoose.Types.ObjectId(value);
 
@@ -208,6 +209,97 @@ export const subledgerStatement = async (business, dimension, id) => {
 /** A party's statement — the subsidiary ledger on the `party` dimension. Serves
  *  every party type, couriers included (their COD is tagged to the party). */
 export const partyStatement = (business, partyId) => subledgerStatement(business, 'party', partyId);
+
+const STALE_CURSOR = 'That list link is out of date. Open the Khata again.';
+
+/** A row's place in the order, as an opaque string the client hands back for the next load. */
+const encodeCursor = row =>
+  Buffer.from(
+    JSON.stringify([row.date.getTime(), row.createdAt.getTime(), String(row._id), row.lineIndex])
+  ).toString('base64url');
+
+const decodeCursor = text => {
+  try {
+    const [date, createdAt, id, lineIndex] = JSON.parse(Buffer.from(text, 'base64url').toString());
+    if (!Number.isFinite(date) || !Number.isFinite(createdAt) || !Number.isInteger(lineIndex)) {
+      throw new Error('bad');
+    }
+    return { date: new Date(date), createdAt: new Date(createdAt), id: toId(id), lineIndex };
+  } catch {
+    throw new ErrorResponse(STALE_CURSOR, 400);
+  }
+};
+
+/** Rows strictly older than the cursor on the four-part order. */
+const olderThan = ({ date, createdAt, id, lineIndex }) => ({
+  $or: [
+    { date: { $lt: date } },
+    { date, createdAt: { $lt: createdAt } },
+    { date, createdAt, _id: { $lt: id } },
+    { date, createdAt, _id: id, lineIndex: { $lt: lineIndex } }
+  ]
+});
+
+/**
+ * A statement newest first, one load at a time, by "older than this" rather than by page number: orders and courier
+ * receipts post while someone scrolls, and page numbers would then show a row twice. Order is the entry's own day first,
+ * then when it was recorded (as the Cash book does), so a backdated opening balance or a payment entered a day late sits on
+ * its own day. Each row's `balancePaisa` is the balance **after** it: the balance now less everything newer.
+ */
+export const subledgerPage = async (
+  business,
+  dimension,
+  id,
+  { before, limit = PAGE_SIZE } = {}
+) => {
+  const cursor = before ? decodeCursor(before) : null;
+  const path = `lines.${dimension}`;
+  const older = cursor ? olderThan(cursor) : {};
+  const net = { $sum: { $subtract: ['$lines.debitPaisa', '$lines.creditPaisa'] } };
+
+  const [result] = await JournalEntry.aggregate([
+    { $match: { business: toId(business), [path]: toId(id) } },
+    // An entry can tag the same party on two lines: each is its own row.
+    { $unwind: { path: '$lines', includeArrayIndex: 'lineIndex' } },
+    { $match: { [path]: toId(id) } },
+    {
+      $facet: {
+        all: [{ $group: { _id: null, net } }],
+        // Everything already shown (at or after the cursor), so the running balance can start below it.
+        newer: cursor
+          ? [{ $match: { $nor: [older] } }, { $group: { _id: null, net } }]
+          : [{ $match: { _id: null } }],
+        rows: [
+          ...(cursor ? [{ $match: older }] : []),
+          { $sort: { date: -1, createdAt: -1, _id: -1, lineIndex: -1 } },
+          { $limit: limit + 1 }
+        ]
+      }
+    }
+  ]);
+
+  const balancePaisa = result.all[0]?.net ?? 0;
+  let running = balancePaisa - (result.newer[0]?.net ?? 0);
+  const found = result.rows.slice(0, limit);
+  const rows = found.map(entry => {
+    const debitPaisa = entry.lines.debitPaisa || 0;
+    const creditPaisa = entry.lines.creditPaisa || 0;
+    const row = {
+      entry: entry._id,
+      date: entry.date,
+      memo: entry.lines.label || entry.memo,
+      source: entry.source,
+      reversalOf: entry.reversalOf,
+      debitPaisa,
+      creditPaisa,
+      balancePaisa: running
+    };
+    running -= debitPaisa - creditPaisa;
+    return row;
+  });
+  const nextCursor = result.rows.length > limit ? encodeCursor(found.at(-1)) : null;
+  return { rows, balancePaisa, nextCursor };
+};
 
 /**
  * Trial balance — every account's net, grouped by account. The sum of all nets

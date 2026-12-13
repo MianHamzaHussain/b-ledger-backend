@@ -1,5 +1,11 @@
 import express from 'express';
 import { protect } from '../middlewares/auth.js';
+import { can } from '../middlewares/permissions.js';
+import {
+  getSecuritySettings,
+  updateSecuritySettings
+} from '../controllers/securitySettingsController.js';
+import { securitySettingsSchema } from '../schemas/twoStep.js';
 import { requireAdmin } from '../middlewares/requireAdmin.js';
 import { validate, validateQuery } from '../middlewares/validate.js';
 import { accessLogQuerySchema, ledgerClearSchema, resetSchema } from '../schemas/system.js';
@@ -27,6 +33,17 @@ router.use(protect);
  *       200: { description: City names, alphabetically }
  */
 router.get('/cities', getCities);
+
+/**
+ * @swagger
+ * /system/settings/security:
+ *   get: { summary: The two-step requirement and who has not set it up, tags: [System], security: [{ bearerAuth: [] }], responses: { 200: { description: Settings } } }
+ *   put: { summary: Require two-step sign-in, or stop requiring it, tags: [System], security: [{ bearerAuth: [] }], responses: { 200: { description: Settings and how many devices were signed out } } }
+ */
+router
+  .route('/settings/security')
+  .get(can('settings', 'read'), getSecuritySettings)
+  .put(can('settings', 'update'), validate(securitySettingsSchema), updateSecuritySettings);
 
 /**
  * @swagger

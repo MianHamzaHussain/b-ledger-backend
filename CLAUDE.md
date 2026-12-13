@@ -191,8 +191,9 @@ sanitizers, which rewrite the request in ways its UI does not expect.
 ### 5.1 `auth.js` — `protect`
 
 Verifies the Bearer token, loads the user **with `role` populated** (`can()`
-needs the grid on every request), rejects inactive accounts, and stamps audit
-fields:
+needs the grid on every request), rejects inactive accounts, requires a live device session (`sid`; a token
+without one is refused), refuses a person with a temporary password (403) on every route but `GET /auth/me`,
+`PUT /auth/updatepassword` and `GET /auth/logout` (the socket handshake too), and stamps audit fields:
 
 ```js
 if (req.method === 'POST') req.body.createdBy = req.user.id;
@@ -213,8 +214,8 @@ Standard list endpoint; sets `res.advancedResults`.
 | -------------------- | --------------------------------------------------- |
 | `?search=ali`        | escaped, case-insensitive `$or` over `searchFields` |
 | `?select=name,email` | projection                                          |
-| `?sort=-createdAt`   | sort (default `-createdAt`)                         |
-| `?page=2&limit=25`   | pagination (default 25)                             |
+| `?sort=-createdAt`   | sort (default `-createdAt -_id`, newest first)      |
+| `?page=2&limit=10`   | pagination (default 10, at most 100)                |
 | `?qty[gte]=20`       | operator mapping → `$gte` (`gt gte lt lte in` only) |
 
 It **fails closed**: if `req.accessFilter` is undefined — meaning the route
@@ -226,10 +227,9 @@ Client-supplied `$` operators are stripped, and the scope filter is merged with
 
 The filter itself is `utils/listFilter.js` `buildListFilter(query, accessFilter, searchFields)` — the
 operator stripping, search `$or`, `field[op]` mapping and scope `$and` — so any route that must walk the
-**same** filtered list (the order page's previous / next) gets exactly the list's rows. A fifth argument,
-`defaultSort` (default `'-createdAt'`), applies only when `?sort=` is absent; the Orders list passes
-`'-createdAt -_id'` so its order is total (two orders made in the same millisecond used to come back in either
-order, and could repeat or vanish between pages).
+**same** filtered list (the order page's previous / next) gets exactly the list's rows. `advancedResults` sorts by `-createdAt -_id` by default, so every order is total: two rows made in the same
+millisecond never come back in either order. `utils/pageSize.js` is the one page size (`PAGE_SIZE` 10,
+`MAX_PAGE_SIZE` 100, `pageLimit`); hand-written lists use it and add `_id` as their last sort key.
 
 **Previous / next order** — `GET /orders/:id/neighbours` (`orders:read`, scoped; `loadScoped` runs before
 `hideVoided` so a taken-back order finds its place when the list is filtered to Taken back). It takes the
@@ -406,10 +406,11 @@ way to fill that box is the resource's own list, the role must be given the whol
 So a picker gets its own narrow endpoint that returns only what choosing needs — never a balance,
 note or statement — and is allowed by the permission for the **task**, not the resource:
 
-| Endpoint                             | Returns                                                                   | Allowed with                                                               |
-| ------------------------------------ | ------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
-| `GET /parties/lookup?type=`          | name, phone, account id, `booksWithService`, a courier's `courierService` | `parties:read`, or the task's permission per type (`utils/partyLookup.js`) |
-| `GET /finance/money-accounts/lookup` | account/partner names, no balances                                        | `journal:read`, `orders:create`, `orders:update`                           |
+| Endpoint                             | Returns                                                                   | Allowed with                                                                                 |
+| ------------------------------------ | ------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `GET /parties/lookup?type=`          | name, phone, account id, `booksWithService`, a courier's `courierService` | `parties:read`, or the task's permission per type (`utils/partyLookup.js`)                   |
+| `GET /businesses/lookup`, `/:id`     | name, logo, colour (and, by id, categories with sizes)                    | any signed-in user, own businesses only (all for Admin); the deliberate exception to `can()` |
+| `GET /finance/money-accounts/lookup` | account/partner names, no balances                                        | `journal:read`, `orders:create`, `orders:update`                                             |
 
 Rules for a new picker: add the lookup beside the resource, put the permission table in code, keep
 the scope check (own business only, 404 outside it), return no money, test that a role with only the
@@ -785,6 +786,10 @@ once, when the article made from them sells.
 - **Undo:** only a material's latest purchase or adjustment can be undone, on the
   material. Material entries are never reversed from the journal.
 - **Correcting a closed batch** keeps its material lines exactly as they were (§10.2i).
+- **Draft batches are shown, not held** (Round 27). `utils/materialHolds.js` works out what open drafts will use, on read and
+  never stored: the list gives `onDrafts`, a material also `draftBatches` (ten, plus `moreDrafts`), a batch's material
+  `onOtherDrafts`. Free to use (`stock − onDrafts`) is worked out on the screen and may be negative. A draft never reserves:
+  closing stays first come, first served, all or nothing. Do not turn this into a hold without deciding to.
 - **Permission:** `materials` covers quantities. Prices are cost fields, hidden
   without "See costs & profit".
 - **Counted once — enforced.** What goods cost to make has exactly one way into
@@ -795,6 +800,12 @@ once, when the article made from them sells.
   Those accounts stay for history and accountant entries only.
 
 ### 10.2f Reversing from a person's Khata (`utils/khataReverse.js`)
+
+**The statement is newest first and loads by "older than this"** (Round 27): `GET /parties/:id/statement/entries?before=&limit=`
+(`subledgerPage`, `utils/ledger.js`) orders by the entry's day, then when it was recorded (then `_id` and line), and each row carries
+`balanceAfter` (the balance now less everything newer). `data.nextCursor` is opaque and null at the end; there is no count.
+Partners have the same at `GET /partners/:id/statement`. The older `GET /parties/:id/statement` and `getPartner.rows` stay for phones
+still running the old app and are removed in the next round.
 
 `POST /parties/:id/entries/:entryId/reverse` (`journal:create`). Only what the
 Khata itself creates is reversible here: sources `payment`, `expense`,
@@ -1093,8 +1104,8 @@ by, system }`. `by` is the token's user, never the body; a system event (the cou
   with a fresh token (`isLostResponse` / `recoverLostRotation`, logged as "refresh recovered after a lost response");
   anything older, later, or a second replay revokes the device as before. The trade: a thief who replays within that window
   gets one answer — and the owner is then signed out by the next replay, so it is noticed. Without the grace, honest phones were
-  signed out about once a day. Cookies from before sessions adopt one (`isLegacy`) on their first refresh;
-  access tokens with no `sid` simply expire within 15 minutes. Needs `TRUST_PROXY_HOPS` for the address.
+  signed out about once a day. A refresh token with no session is refused;
+  access tokens and refresh cookies with no session are refused. Needs `TRUST_PROXY_HOPS` for the address.
   **Admins** (`users:update`) have `GET /users/:id/sessions`, `DELETE /users/:id/sessions/:sid` and
   `POST /users/:id/sign-out-all` (sessions + refresh tokens + a `tokenVersion` bump); a non-admin can not
   touch an Admin's sign-ins. **A sign-in from a device this person has not used** (coarse
@@ -1220,13 +1231,19 @@ delivered · cancelled · unknown`. **PostEx is read code first, words second**,
       business's own app when it has one, otherwise the public app; the rest is identical.
     - **Orders ask for no email** (Shopify's protected customer data): the query has only name, address and phone, which need Shopify's approval for real stores.
     - Logs never carry a code, state, ticket, token or secret (`utils/logger.js` redaction). Tests: `shopifyOAuth`, `shopifyWebhooks` (a fake Shopify only).
-  - **A tracking number typed by hand is taken over** (`utils/couriers/adopt.js`, run at the start of every
-    pass and of "Refresh couriers"). A dispatched order with a typed `trackingId` and no `courierBooking`
-    is looked up in PostEx's bulk tracking; it is followed only when the parcel is PostEx's, on no other
-    order, typed on one order, with the order's COD (or total) as its amount and, when PostEx sends one,
-    the order's phone. Anything else stays as it was with the reason on `adoptTry` (retried at most hourly).
-    A taken-over order gets the same `courierBooking` an in-app booking leaves, so auto-confirm and the
-    wallet apply to it. Per courier `integration.adoptTyped` (on unless `false`).
+  - **A typed number can be checked at once** (Round 27). `POST /orders/:id/tracking-check { trackingId, courier? }` asks the courier
+    before anything is saved and writes nothing (`found` · `unknown` · `mismatch` · `not-checked`, 8 s timeout, 20 a minute per person).
+    A dispatch or `PUT …/tracking` sent with `checkCourier: true` then follows the number straight away (`checkTypedNow`) and answers
+    with `data.courierCheck`; it never fails the save. `courierSaidUnknown: true` only leaves a timeline line. `POST
+/orders/:id/courier-check` is the **Check again** button (10 s per order). The 10-minute pass, the hourly retry and the 24-hour bell
+    are unchanged; an older app sends neither flag and keeps the pass.
+- **A tracking number typed by hand is taken over** (`utils/couriers/adopt.js`, run at the start of every
+  pass and of "Refresh couriers"). A dispatched order with a typed `trackingId` and no `courierBooking`
+  is looked up in PostEx's bulk tracking; it is followed only when the parcel is PostEx's, on no other
+  order, typed on one order, with the order's COD (or total) as its amount and, when PostEx sends one,
+  the order's phone. Anything else stays as it was with the reason on `adoptTry` (retried at most hourly).
+  A taken-over order gets the same `courierBooking` an in-app booking leaves, so auto-confirm and the
+  wallet apply to it. Per courier `integration.adoptTyped` (on unless `false`).
   - **The Couriers tab** (`routes/couriers.js`, `utils/couriers/setup.js`). A courier is still a Khata party; the
     tab is its front door, behind its own `integrations` permission (read / create / update; it was `couriers` before Round 11 — stored roles were renamed once by `migrate:integrations`, since removed) so an owner can be given
     it without `parties`. `POST /couriers` adds one in a single step: party, encrypted key, a test (the pickup-address
@@ -1839,6 +1856,21 @@ copied into `test/fixtures/tcs/`. The old client-id / secret sign-in is gone: TC
 - Not built: the tracking webhook, shipper advice, reverse pickups, complaint tickets, and TCS auto-confirm.
 
 ---
+
+## 10.19 Two-step sign-in (`utils/twoStep.js`, `controllers/twoStepController.js`)
+
+Authenticator-app codes only (TOTP, 6 digits, 30 s). **A session exists only after every sign-in step**: when a second step is due,
+`login` and `resetPassword` answer `{ success, twoStep: 'code'|'setup', ticket }` and nothing else (no token, cookie or session;
+`lastLogin` and the new-device note happen only in `completeSignIn`). These replies are not the `data` envelope, on purpose.
+A ticket is hashed, lasts 5 min (`code`) or 15 (`setup`) and is used once. A code is accepted only after the last used step (one
+conditional write), so it can not be replayed; 5 wrong end the ticket, 10 in a row lock for 15 minutes and email once. Backup codes:
+10, shown once, stored as SHA-256. The secret is encrypted with its own key `TWO_STEP_SECRET_KEY`.
+
+**The switch** (`PUT /system/settings/security`, resource `settings`, never delegated): turning it on needs the key, the Admin's own
+two-step and a session that passed it, and deletes every session without `twoStepAt`. While on, `protect` and the socket refuse such
+a session (401). A person can turn their own off only while it is off. `POST /users/:id/two-step/reset` (delegation rules, never
+yourself) clears it and signs them out. **Break-glass, on the server:** `npm run two-step:reset -- --user <email|phone> [--switch-off]
+[--apply]`. Sessions carry `twoStepAt`; a password change keeps the current device's.
 
 ## 11. Known Gaps
 

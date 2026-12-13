@@ -41,7 +41,7 @@ export const OWNER_ACCESS = {
  * Left to an Admin on purpose. "Accountant tools" are the raw debit/credit entry, depreciation and the year-end
  * close — a slip there changes the books for good, so an Admin ticks it for a particular owner if they want it.
  */
-export const NOT_FOR_OWNERS = ['accounting'];
+export const NOT_FOR_OWNERS = ['accounting', 'settings'];
 
 /** The permission rows of the Business Owner role, built from the registry so the actions are always real ones. */
 export const ownerPermissions = () =>

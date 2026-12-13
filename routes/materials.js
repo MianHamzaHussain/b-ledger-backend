@@ -13,6 +13,7 @@ import {
 import {
   getMaterials,
   getMaterial,
+  getMaterialSummary,
   createMaterial,
   updateMaterial,
   deleteMaterial,
@@ -58,8 +59,7 @@ router
   .route('/')
   .get(
     can('materials', 'read'),
-    // Newest first; the `_id` tie-break keeps two made in the same millisecond from swapping between pages.
-    advancedResults(Material, null, ['name'], MATERIAL_LIST_FIELDS, '-createdAt -_id'),
+    advancedResults(Material, null, ['name'], MATERIAL_LIST_FIELDS),
     getMaterials
   )
   .post(
@@ -68,6 +68,21 @@ router
     validate(materialCreateSchema),
     createMaterial
   );
+
+/**
+ * @swagger
+ * /materials/summary:
+ *   get:
+ *     summary: Count of materials and what the shelf is worth
+ *     tags: [Materials]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: query, name: business, required: true, schema: { type: string } }
+ *     responses:
+ *       200: { description: Count and value (value only with See costs) }
+ *       404: { description: Not your business }
+ */
+router.get('/summary', can('materials', 'read'), getMaterialSummary);
 
 /**
  * @swagger

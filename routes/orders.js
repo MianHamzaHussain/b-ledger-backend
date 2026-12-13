@@ -21,6 +21,7 @@ import {
   orderSwapSchema,
   orderReplacementSchema,
   orderTrackingSchema,
+  orderTrackingCheckSchema,
   orderComingBackSchema,
   orderAttemptSchema,
   orderNoteSchema,
@@ -88,6 +89,8 @@ import {
   getDeliverers,
   getAirwayBill,
   refreshCourierStatus,
+  checkTrackingNumber,
+  recheckCourier,
   refreshAllCouriers,
   getRequestPhrases,
   bookWaitingOrders,
@@ -415,6 +418,41 @@ router
 
 /**
  * @swagger
+ * /orders/{id}/tracking-check:
+ *   post:
+ *     summary: Ask the courier about a number before saving it (writes nothing)
+ *     tags: [Orders]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters: [{ in: path, name: id, required: true, schema: { type: string } }]
+ *     responses:
+ *       200: { description: "state: found, unknown, mismatch or not-checked" }
+ *       404: { description: Order or courier not found }
+ *       429: { description: Too many checks }
+ */
+router.post(
+  '/:id/tracking-check',
+  can('orders', 'update'),
+  loadScoped(Order),
+  validate(orderTrackingCheckSchema),
+  checkTrackingNumber
+);
+
+/**
+ * @swagger
+ * /orders/{id}/courier-check:
+ *   post:
+ *     summary: Check a dispatched order's typed number again now (10 s cool-down)
+ *     tags: [Orders]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters: [{ in: path, name: id, required: true, schema: { type: string } }]
+ *     responses:
+ *       200: { description: "courierCheck and the order" }
+ *       429: { description: Checked a moment ago }
+ */
+router.post('/:id/courier-check', can('orders', 'update'), loadScoped(Order), recheckCourier);
+
+/**
+ * @swagger
  * /orders/{id}/courier-refresh:
  *   post:
  *     summary: Ask the courier about this parcel now and apply its answer
@@ -575,7 +613,7 @@ router
     // ordered (names only), item count, total and payment. Full details (items, courier, remittance)
     // come from the detail-by-id endpoint. Search still matches name/phone/
     // tracking — that is the query filter, independent of the projection.
-    advancedResults(Order, null, ORDER_SEARCH_FIELDS, ORDER_LIST_FIELDS, '-createdAt -_id'),
+    advancedResults(Order, null, ORDER_SEARCH_FIELDS, ORDER_LIST_FIELDS),
     logAccess('order-list'),
     getOrders
   )

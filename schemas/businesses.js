@@ -69,3 +69,10 @@ export const businessCreateSchema = businessFields.refine(b => b.categories || b
 
 // Update leaves every field optional — a PUT may touch just one.
 export const businessUpdateSchema = businessFields.partial();
+
+/** The business picker: typed text, five at a time. */
+export const businessLookupQuerySchema = z.object({
+  search: z.string().trim().max(60).default(''),
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(20).default(5)
+});

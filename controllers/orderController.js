@@ -32,6 +32,12 @@ import { notify } from '../utils/notify.js';
 import { pakistanDay } from '../utils/pakistanDay.js';
 import { orderSummary } from '../utils/orderSummary.js';
 import { refreshBusinessParcels, refreshParcel } from '../utils/courierSync.js';
+import {
+  checkTypedNow,
+  checkableCourier,
+  judgeNumber,
+  serviceName
+} from '../utils/couriers/adopt.js';
 import { assertNotBlocked } from '../utils/customerBlock.js';
 import { airwayBillsFor } from '../utils/airwayBills.js';
 import {
@@ -1517,6 +1523,16 @@ export const updateOrderStatus = asyncHandler(async (req, res, next) => {
     }
   }
 
+  // Only the typed branch: a booked or attached number came from the courier itself.
+  const typedNumber =
+    status === ORDER_STATUS.DISPATCHED &&
+    !req.body.selfDelivery &&
+    !req.body.bookWithCourier &&
+    !req.body.attachCourierParcel;
+  if (typedNumber && req.body.courierSaidUnknown) {
+    await logSavedUnknown(order, req.user, order.courier, order.trackingId);
+  }
+
   order.status = status;
   order.updatedBy = req.user.id;
   // The optional reason ("customer refused", "cancelled on call") lands on the
@@ -1530,6 +1546,12 @@ export const updateOrderStatus = asyncHandler(async (req, res, next) => {
   } catch (err) {
     if (shipped) await undoShipOrderStock(order);
     throw err;
+  }
+
+  if (typedNumber && req.body.checkCourier) {
+    const courierCheck = await courierCheckAfterSave(order._id);
+    const fresh = courierCheck.state === 'followed' ? await Order.findById(order._id) : order;
+    return res.status(200).json({ success: true, data: { ...fresh.toJSON(), courierCheck } });
   }
 
   res.status(200).json({ success: true, data: order });
@@ -1635,6 +1657,111 @@ export const updateOrderNote = asyncHandler(async (req, res) => {
 });
 
 /**
+ * The typed number's check right after a save, with the followed parcel's stage. It never fails the save: any
+ * error is `not-checked`.
+ */
+const courierCheckAfterSave = async orderId => {
+  try {
+    const check = await checkTypedNow(orderId);
+    if (check.state !== 'followed') return check;
+    const order = await Order.findById(orderId);
+    const fresh = await refreshParcel(order).catch(() => order);
+    return {
+      ...check,
+      phase: fresh.courierBooking?.phase,
+      lastStep: fresh.courierBooking?.lastStep
+    };
+  } catch (err) {
+    logger.warn({ err: err.message }, 'typed tracking number not checked');
+    return { state: 'not-checked' };
+  }
+};
+
+/** A line on the timeline when a person saved a number the courier had just said it did not know. */
+const logSavedUnknown = async (order, user, courierId, trackingId) => {
+  const party = await Party.findById(courierId).select('integration.provider');
+  logActivity(order, user, {
+    kind: 'courier',
+    text: `Saved although ${serviceName(party?.integration?.provider)} did not know this number`,
+    to: trackingId
+  });
+};
+
+/** Twenty checks a minute per person: each one calls the courier's own paid service. */
+const CHECKS_PER_MINUTE = 20;
+const checksBy = new Map();
+export const clearTrackingCheckLimit = () => checksBy.clear();
+const assertCheckAllowed = userId => {
+  const now = Date.now();
+  const recent = (checksBy.get(userId) ?? []).filter(at => now - at < 60_000);
+  if (recent.length >= CHECKS_PER_MINUTE) {
+    const wait = Math.ceil((60_000 - (now - recent[0])) / 1000);
+    throw new ErrorResponse(`Too many checks. Try again in ${wait} seconds`, 429);
+  }
+  checksBy.set(userId, [...recent, now]);
+};
+
+/**
+ * @desc   Ask the courier about a number BEFORE it is saved. Writes nothing.
+ * @route  POST /api/v1/orders/:id/tracking-check  (orders:update — scoped)
+ */
+export const checkTrackingNumber = asyncHandler(async (req, res, next) => {
+  const order = req.resource;
+  const courierId = req.body.courier ?? order.courier;
+  const reply = data => res.status(200).json({ success: true, data });
+
+  if (!courierId || !req.body.trackingId) return reply({ state: 'not-checked' });
+  const party = await Party.findOne({
+    _id: courierId,
+    business: order.business,
+    type: PARTY_TYPES.COURIER
+  });
+  if (!party) return next(new ErrorResponse('Courier not found', 404));
+  const link = await checkableCourier(party._id);
+  if (link.why) return reply({ state: 'not-checked', why: link.why });
+
+  assertCheckAllowed(String(req.user.id));
+  try {
+    // The order as it will be: going out now if it has not gone yet.
+    const asSent = { ...order.toObject(), dispatchedAt: order.dispatchedAt ?? new Date() };
+    reply(
+      await judgeNumber(asSent, req.body.trackingId, {
+        api: link.api,
+        provider: link.provider,
+        courierId: party._id
+      })
+    );
+  } catch {
+    reply({
+      state: 'not-checked',
+      why: `${serviceName(link.provider)} did not answer. You can dispatch; it will be checked again within 10 minutes.`
+    });
+  }
+});
+
+/** One "Check again" per order every ten seconds. */
+const CHECK_AGAIN_MS = 10_000;
+const checkedAgainAt = new Map();
+export const clearCourierCheckCooldown = () => checkedAgainAt.clear();
+
+/**
+ * @desc   Check a dispatched order's typed number again now
+ * @route  POST /api/v1/orders/:id/courier-check  (orders:update — scoped)
+ */
+export const recheckCourier = asyncHandler(async (req, res) => {
+  const key = String(req.resource._id);
+  const last = checkedAgainAt.get(key);
+  if (last && Date.now() - last < CHECK_AGAIN_MS) {
+    const wait = Math.ceil((CHECK_AGAIN_MS - (Date.now() - last)) / 1000);
+    throw new ErrorResponse(`Checked a moment ago — try again in ${wait} seconds`, 429);
+  }
+  checkedAgainAt.set(key, Date.now());
+  const courierCheck = await courierCheckAfterSave(req.resource._id);
+  const order = await Order.findById(req.resource._id);
+  res.status(200).json({ success: true, data: { courierCheck, order } });
+});
+
+/**
  * @desc   Set or correct the courier tracking number after dispatch.
  * @route  PUT /api/v1/orders/:id/tracking  (orders:update — scoped)
  */
@@ -1674,9 +1801,18 @@ export const updateOrderTracking = asyncHandler(async (req, res, next) => {
     before: order.trackingId,
     after: trackingId
   });
+  if (changed && trackingId && order.courier && req.body.courierSaidUnknown) {
+    await logSavedUnknown(order, req.user, order.courier, trackingId);
+  }
   order.trackingId = trackingId;
   order.updatedBy = req.user.id;
   await order.save();
+
+  if (changed && trackingId && req.body.checkCourier) {
+    const courierCheck = await courierCheckAfterSave(order._id);
+    const fresh = courierCheck.state === 'followed' ? await Order.findById(order._id) : order;
+    return res.status(200).json({ success: true, data: { ...fresh.toJSON(), courierCheck } });
+  }
 
   res.status(200).json({ success: true, data: order });
 });

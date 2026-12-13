@@ -623,16 +623,16 @@ test('pieces sent back are counted, and a reversed delivery is not a delivery', 
   assert.equal(data[0].sentBackPieces, 2);
 });
 
-test('the suppliers list pages five at a time and searches the name literally', async () => {
+test('the suppliers list pages ten at a time and searches the name literally', async () => {
   const ctx = await setup();
-  for (let i = 0; i < 7; i += 1) {
+  for (let i = 0; i < 12; i += 1) {
     const supplier = await makeParty(ctx.biz._id, 'supplier', { name: `Mill ${i}` });
     await deliverTo(ctx, supplier, `2026-10-${String(10 + i).padStart(2, '0')}`, 1);
   }
   const first = await suppliersOf(ctx);
-  assert.equal(first.count, 5);
-  assert.equal(first.total, 7);
-  assert.deepEqual(first.pagination.next, { page: 2, limit: 5 });
+  assert.equal(first.count, 10);
+  assert.equal(first.total, 12);
+  assert.deepEqual(first.pagination.next, { page: 2, limit: 10 });
   assert.equal((await suppliersOf(ctx, { page: '2' })).count, 2);
 
   assert.equal((await suppliersOf(ctx, { search: 'mill 3' })).data[0].name, 'Mill 3');

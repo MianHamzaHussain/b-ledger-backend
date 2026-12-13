@@ -69,6 +69,7 @@ const page = (biz, query = {}) =>
     query: cashbookEntriesQuerySchema.parse({
       business: String(biz._id),
       account: 'cash',
+      limit: 20,
       ...query
     }),
     accessFilter: {}
@@ -172,6 +173,6 @@ test('another business is not found, and a bad account or limit is refused', asy
   assert.throws(() =>
     cashbookEntriesQuerySchema.parse({ business: String(biz._id), account: 'wallet' })
   );
-  assert.throws(() => cashbookEntriesQuerySchema.parse({ business: String(biz._id), limit: 51 }));
-  assert.equal(cashbookEntriesQuerySchema.parse({ business: String(biz._id) }).limit, 20);
+  assert.throws(() => cashbookEntriesQuerySchema.parse({ business: String(biz._id), limit: 101 }));
+  assert.equal(cashbookEntriesQuerySchema.parse({ business: String(biz._id) }).limit, 10);
 });

@@ -1,3 +1,5 @@
+import { onDraftsFor, draftBatchesFor } from '../utils/materialHolds.js';
+import mongoose from 'mongoose';
 import Material from '../models/Material.js';
 import MaterialMove from '../models/MaterialMove.js';
 import Party from '../models/Party.js';
@@ -39,20 +41,66 @@ const saveUnique = async save => {
  * @route  GET /api/v1/materials  (materials:read — scoped)
  */
 export const getMaterials = asyncHandler(async (req, res) => {
-  res.status(200).json(res.advancedResults);
+  const rows = res.advancedResults.data;
+  // One aggregation for the whole page, never one per row.
+  const onDrafts = await onDraftsFor(
+    [...new Set(rows.map(m => String(m.business)))],
+    rows.map(m => m._id)
+  );
+  res.status(200).json({
+    ...res.advancedResults,
+    data: rows.map(m => ({ ...m.toJSON(), onDrafts: onDrafts.get(String(m._id)) ?? 0 }))
+  });
 });
 
 /**
  * @desc   A material with its history, newest first
  * @route  GET /api/v1/materials/:id  (materials:read — scoped)
  */
+/**
+ * @desc   How many materials a business has and what is on the shelf is worth
+ * @route  GET /api/v1/materials/summary?business=  (materials:read — scoped; value needs costs:read)
+ */
+export const getMaterialSummary = asyncHandler(async (req, res, next) => {
+  const { business } = req.query;
+  const allowed = req.accessFilter?.business?.$in;
+  if (
+    !business ||
+    !mongoose.isValidObjectId(business) ||
+    (allowed && !allowed.map(String).includes(String(business)))
+  ) {
+    return next(new ErrorResponse('Business not found', 404));
+  }
+  const [row] = await Material.aggregate([
+    { $match: { business: new mongoose.Types.ObjectId(String(business)) } },
+    { $group: { _id: null, count: { $sum: 1 }, valuePaisa: { $sum: '$valuePaisa' } } }
+  ]);
+  res
+    .status(200)
+    .json({ success: true, data: { count: row?.count ?? 0, valuePaisa: row?.valuePaisa ?? 0 } });
+});
+
 export const getMaterial = asyncHandler(async (req, res) => {
   const moves = await MaterialMove.find({ material: req.resource._id })
     .sort({ date: -1, createdAt: -1 })
     .limit(200)
     .populate(MOVE_POPULATE)
     .lean();
-  res.status(200).json({ success: true, data: { ...req.resource.toJSON(), moves } });
+  const { business, _id } = req.resource;
+  const [onDrafts, drafts] = await Promise.all([
+    onDraftsFor([business], [_id]),
+    draftBatchesFor(business, _id)
+  ]);
+  res.status(200).json({
+    success: true,
+    data: {
+      ...req.resource.toJSON(),
+      moves,
+      onDrafts: onDrafts.get(String(_id)) ?? 0,
+      draftBatches: drafts.batches,
+      moreDrafts: drafts.more
+    }
+  });
 });
 
 /**

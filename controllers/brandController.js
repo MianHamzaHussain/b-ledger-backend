@@ -58,7 +58,7 @@ export const getBrands = asyncHandler(async (req, res) => {
     Brand.countDocuments(find),
     Brand.find(find)
       .select('name isActive')
-      .sort('name _id')
+      .sort('-createdAt -_id')
       .skip((page - 1) * limit)
       .limit(limit)
       .lean()

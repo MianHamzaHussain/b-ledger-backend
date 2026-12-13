@@ -1,6 +1,8 @@
+import Business from '../models/Business.js';
 import asyncHandler from '../middlewares/asyncHandler.js';
 import ErrorResponse from '../utils/errorResponse.js';
 import Notification from '../models/Notification.js';
+import { pageLimit } from '../utils/pageSize.js';
 
 /**
  * Notifications are business-scoped: `can('notifications', …)` sets
@@ -17,19 +19,29 @@ import Notification from '../models/Notification.js';
  */
 export const getNotifications = asyncHandler(async (req, res) => {
   const page = Math.max(1, Number(req.query.page) || 1);
-  const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 30));
+  const limit = pageLimit(req.query.limit);
   const filter = req.accessFilter || {};
 
   const total = await Notification.countDocuments(filter);
   const notes = await Notification.find(filter)
-    .sort('-createdAt')
+    .sort('-createdAt -_id')
     .skip((page - 1) * limit)
     .limit(limit)
     .lean();
   const uid = String(req.user.id);
 
+  // The bell labels each row with its business, so it needs no list of every business.
+  const names = new Map(
+    (
+      await Business.find({ _id: { $in: notes.map(n => n.business) } })
+        .select('name')
+        .lean()
+    ).map(b => [String(b._id), b.name])
+  );
+
   const data = notes.map(({ readBy, ...n }) => ({
     ...n,
+    businessName: names.get(String(n.business)),
     isRead: (readBy || []).map(String).includes(uid)
   }));
 

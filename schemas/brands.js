@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { PAGE_SIZE, MAX_PAGE_SIZE } from '../utils/pageSize.js';
 
 const id = z.string().regex(/^[0-9a-fA-F]{24}$/, 'Choose a business');
 const name = z
@@ -30,5 +31,5 @@ export const brandListQuerySchema = z.object({
   search: z.string().trim().max(60).default(''),
   status: z.enum(['active', 'hidden']).default('active'),
   page: z.coerce.number().int().min(1).default(1),
-  limit: z.coerce.number().int().min(1).max(50).default(20)
+  limit: z.coerce.number().int().min(1).max(MAX_PAGE_SIZE).default(PAGE_SIZE)
 });

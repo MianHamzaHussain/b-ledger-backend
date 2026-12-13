@@ -5,6 +5,7 @@ import { connect, clear, disconnect } from './helpers/db.js';
 import User from '../models/User.js';
 import Role from '../models/Role.js';
 import RefreshToken from '../models/RefreshToken.js';
+import { createSession } from '../utils/sessions.js';
 import { protect } from '../middlewares/auth.js';
 import { login, updatePassword, resetPassword } from '../controllers/authController.js';
 import {
@@ -29,6 +30,9 @@ const runProtect = token =>
     protect(req, {}, err => resolve({ err, req }));
   });
 
+/** An access token for a signed-in device, as a real sign-in makes it. */
+const signedToken = async user => user.getSignedJwtToken((await createSession(user._id, {}))._id);
+
 const makeUser = async () => {
   const role = await Role.create({ name: 'Tester', permissions: [] });
   return User.create({
@@ -42,14 +46,14 @@ const makeUser = async () => {
 
 test('protect accepts a token carrying the current tokenVersion', async () => {
   const user = await makeUser();
-  const { err, req } = await runProtect(user.getSignedJwtToken());
+  const { err, req } = await runProtect(await signedToken(user));
   assert.equal(err, undefined);
   assert.equal(String(req.user._id), String(user._id));
 });
 
 test('protect rejects a token after tokenVersion is bumped (logout / password change)', async () => {
   const user = await makeUser();
-  const staleToken = user.getSignedJwtToken(); // version 0
+  const staleToken = await signedToken(user); // version 0
   await User.updateOne({ _id: user._id }, { $inc: { tokenVersion: 1 } }); // e.g. logout
   const { err } = await runProtect(staleToken);
   assert.ok(err, 'a token minted before the bump must be rejected');
@@ -60,7 +64,7 @@ test('a token re-issued after the bump is accepted again', async () => {
   const user = await makeUser();
   await User.updateOne({ _id: user._id }, { $inc: { tokenVersion: 1 } });
   const refreshed = await User.findById(user._id).select('+tokenVersion');
-  const { err } = await runProtect(refreshed.getSignedJwtToken());
+  const { err } = await runProtect(await signedToken(refreshed));
   assert.equal(err, undefined);
 });
 
@@ -68,7 +72,7 @@ test('protect stamps createdBy on a bodiless POST without crashing (Express 5)',
   const user = await makeUser();
   // No `body` key at all — Express 5 leaves it undefined on a bodiless request
   // (e.g. POST /users/:id/reinvite). protect must default it, not throw.
-  const req = { headers: { authorization: `Bearer ${user.getSignedJwtToken()}` }, method: 'POST' };
+  const req = { headers: { authorization: `Bearer ${await signedToken(user)}` }, method: 'POST' };
   const err = await new Promise(resolve => protect(req, {}, resolve));
   assert.equal(err, undefined);
   assert.equal(String(req.body.createdBy), String(user._id));
@@ -200,7 +204,7 @@ test('a reset link refuses a password that is the person’s phone number', asyn
 
 test('a signed-out device can not open the live socket with its old access token', async () => {
   const user = await makeUser();
-  const token = user.getSignedJwtToken();
+  const token = await signedToken(user);
   assert.equal(String((await authenticateSocketToken(token))._id), String(user._id));
 
   await User.updateOne({ _id: user._id }, { $inc: { tokenVersion: 1 } });
@@ -210,7 +214,7 @@ test('a signed-out device can not open the live socket with its old access token
 test('the socket refuses a missing or inactive user', async () => {
   await assert.rejects(authenticateSocketToken(undefined), /No token provided/);
   const user = await makeUser();
-  const token = user.getSignedJwtToken();
+  const token = await signedToken(user);
   await User.updateOne({ _id: user._id }, { $set: { status: 'inactive' } });
   await assert.rejects(authenticateSocketToken(token), /not found or inactive/);
 });

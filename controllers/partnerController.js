@@ -4,7 +4,7 @@ import JournalEntry from '../models/JournalEntry.js';
 import asyncHandler from '../middlewares/asyncHandler.js';
 import ErrorResponse from '../utils/errorResponse.js';
 import { ensureChart, accountByCode, CODES } from '../utils/chartOfAccounts.js';
-import { postEntry, subledgerStatement, accountBalance } from '../utils/ledger.js';
+import { postEntry, subledgerStatement, subledgerPage, accountBalance } from '../utils/ledger.js';
 import { toPaisa, fromPaisa } from '../utils/money.js';
 import { getNextSequence } from '../utils/sequence.js';
 import { resolveMoney } from '../utils/moneyAccounts.js';
@@ -81,6 +81,36 @@ export const getPartner = asyncHandler(async (req, res) => {
         withdrawal: fromPaisa(r.debitPaisa),
         capital: fromPaisa(-r.balancePaisa)
       }))
+    }
+  });
+});
+
+/**
+ * @desc   A partner's capital history newest first, ten rows at a time, by "older than this"
+ * @route  GET /api/v1/partners/:id/statement?before=&limit=  (partners:read — scoped)
+ */
+export const getPartnerStatement = asyncHandler(async (req, res) => {
+  const partner = req.resource;
+  const { rows, balancePaisa, nextCursor } = await subledgerPage(
+    partner.business,
+    'account',
+    partner.capitalAccount,
+    req.query
+  );
+  res.status(200).json({
+    success: true,
+    data: {
+      // Equity is credit-normal: a credit grows capital, so the sign is turned round.
+      capital: fromPaisa(-balancePaisa),
+      rows: rows.map(r => ({
+        entry: r.entry,
+        date: r.date,
+        memo: r.memo,
+        contribution: fromPaisa(r.creditPaisa),
+        withdrawal: fromPaisa(r.debitPaisa),
+        capital: fromPaisa(-r.balancePaisa)
+      })),
+      nextCursor
     }
   });
 });

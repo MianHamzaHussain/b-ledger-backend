@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { PAGE_SIZE, MAX_PAGE_SIZE } from '../utils/pageSize.js';
 
 import { COURIER_SERVICES, PARTY_TYPES } from '../utils/constants.js';
 
@@ -131,10 +132,16 @@ export const courierInvoiceSchema = z.object({
   memo: z.string().trim().max(200).optional()
 });
 
+/** A statement newest first: the next load asks for rows older than `before`. */
+export const statementEntriesQuerySchema = z.object({
+  before: z.string().max(300).optional(),
+  limit: z.coerce.number().int().min(1).max(MAX_PAGE_SIZE).default(PAGE_SIZE)
+});
+
 /** Past invoices of a courier, a page at a time. */
 export const courierInvoicesQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
-  limit: z.coerce.number().int().min(1).max(50).default(20)
+  limit: z.coerce.number().int().min(1).max(MAX_PAGE_SIZE).default(PAGE_SIZE)
 });
 
 /** Money that arrived for an invoice entered without it. `clientRef` makes a repeated tap a no-op. */

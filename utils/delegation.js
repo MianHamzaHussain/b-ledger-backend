@@ -21,7 +21,7 @@ import { fullAccessRoleIds } from './fullAccessRoles.js';
  */
 
 /** Access an owner can never hand out — only an Admin makes another manager or opens the accounting tools. */
-export const NEVER_DELEGATED = new Set(['users', 'roles', 'accounting']);
+export const NEVER_DELEGATED = new Set(['users', 'roles', 'accounting', 'settings']);
 
 export const isAdmin = actor => Boolean(actor?.role?.fullAccess);
 
