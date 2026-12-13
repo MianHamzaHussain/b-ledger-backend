@@ -13,7 +13,9 @@ import {
   verifyTwoStep,
   setupTwoStep,
   finishTwoStepSetup,
-  disableTwoStep
+  disableTwoStep,
+  startOwnTwoStep,
+  finishOwnTwoStep
 } from '../controllers/twoStepController.js';
 import { updateSecuritySettings } from '../controllers/securitySettingsController.js';
 import { resetUserTwoStep } from '../controllers/userController.js';
@@ -275,4 +277,15 @@ test('an Admin resets another person, never themselves; the server script recove
   await twoStepRecovery({ user: staff.email, switchOff: true, apply: true });
   clearSettingsCache();
   assert.equal((await User.findById(staff._id)).twoStep?.enabledAt, undefined);
+});
+
+test('setting up from the account: a wrong code is a 400, never a sign-out', async () => {
+  const user = await makeUser();
+  const me = await User.findById(user._id);
+  const started = await call(startOwnTwoStep, { user: me, body: {} });
+  const wrong = await call(finishOwnTwoStep, {
+    user: me,
+    body: { ticket: started.body.data.ticket, code: '000000' }
+  });
+  assert.equal(wrong.error.statusCode, 400);
 });

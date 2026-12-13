@@ -118,9 +118,14 @@ export const startOwnTwoStep = asyncHandler(async (req, res) => {
 
 /** @route POST /api/v1/auth/two-step/start/finish  (signed in) */
 export const finishOwnTwoStep = asyncHandler(async (req, res) => {
-  const row = await findTicket(req.body.ticket, 'setup');
-  if (String(row.user) !== String(req.user._id)) throw new ErrorResponse(TOO_LATE, 401);
-  const backupCodes = await finishSetup(row, req.body.code);
+  // A signed-in person: a wrong code is never a 401, which would end their session.
+  const asBadRequest = err => {
+    if (err.statusCode === 401) throw new ErrorResponse(err.message, 400);
+    throw err;
+  };
+  const row = await findTicket(req.body.ticket, 'setup').catch(asBadRequest);
+  if (String(row.user) !== String(req.user._id)) throw new ErrorResponse(TOO_LATE, 400);
+  const backupCodes = await finishSetup(row, req.body.code).catch(asBadRequest);
   // This device has now passed the second step.
   await Session.updateOne({ _id: req.sid }, { $set: { twoStepAt: new Date() } });
   res.status(200).json({ success: true, data: { backupCodes } });
