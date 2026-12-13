@@ -33,38 +33,39 @@ const transport =
       }
     : undefined;
 
+// A bearer token, cookie or password must never reach the logs, even by
+// accident when a whole req/err object is logged.
+export const REDACT_PATHS = [
+  'req.headers.authorization',
+  'req.headers.cookie',
+  'res.headers["set-cookie"]',
+  'password',
+  'req.body.code',
+  'req.body.ticket',
+  'req.body.password',
+  '*.backupCodes',
+  '*.secret',
+  '*.key',
+  '*.password',
+  // A courier key is typed once into the connect box — never written to a log.
+  'req.body.token',
+  '*.tokenEnc',
+  // Shopify's one-time code, our state and ticket, and the tokens: none of them is ever written to a log.
+  'req.query.code',
+  'req.query.state',
+  'req.query.ticket',
+  'req.query.hmac',
+  'req.body.clientSecret',
+  '*.access_token',
+  '*.refresh_token',
+  '*.accessToken',
+  '*.refreshToken'
+];
+
 const logger = pino({
   level,
-  // A bearer token, cookie or password must never reach the logs, even by
-  // accident when a whole req/err object is logged.
   redact: {
-    paths: [
-      'req.headers.authorization',
-      'req.headers.cookie',
-      'res.headers["set-cookie"]',
-      'password',
-      'req.body.code',
-      'req.body.ticket',
-      'req.body.password',
-      '*.backupCodes',
-      '*.secret',
-      '*.key',
-      '*.password',
-      // A courier key is typed once into the connect box — never written to a log.
-      'req.body.token',
-      '*.tokenEnc',
-      // Shopify's one-time code, our state and ticket, and the tokens: none of them is ever written to a log.
-      'req.query.code',
-      'req.query.state',
-      'req.query.ticket',
-      'req.query.hmac',
-      'req.body.ticket',
-      'req.body.clientSecret',
-      '*.access_token',
-      '*.refresh_token',
-      '*.accessToken',
-      '*.refreshToken'
-    ],
+    paths: REDACT_PATHS,
     censor: '[redacted]'
   },
   serializers: { err: pino.stdSerializers.err },
