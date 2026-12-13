@@ -289,3 +289,18 @@ test('setting up from the account: a wrong code is a 400, never a sign-out', asy
   });
   assert.equal(wrong.error.statusCode, 400);
 });
+
+test('signed-in two-step bodies accept what protect stamps on them', async () => {
+  const { finishTwoStepSchema, backupCodesSchema, disableTwoStepSchema, securitySettingsSchema } =
+    await import('../schemas/twoStep.js');
+  const ticket = 'x'.repeat(43);
+  const stamped = { createdBy: 'u1', updatedBy: 'u1' };
+  assert.ok(finishTwoStepSchema.safeParse({ ticket, code: '123456', ...stamped }).success);
+  assert.ok(backupCodesSchema.safeParse({ code: '123456', ...stamped }).success);
+  assert.ok(disableTwoStepSchema.safeParse({ password: 'p', code: '123456', ...stamped }).success);
+  assert.ok(securitySettingsSchema.safeParse({ requireTwoStep: true, ...stamped }).success);
+  assert.equal(
+    finishTwoStepSchema.parse({ ticket, code: '123456', ...stamped }).createdBy,
+    undefined
+  );
+});
