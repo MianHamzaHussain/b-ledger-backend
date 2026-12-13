@@ -10,7 +10,7 @@ import cors from 'cors';
 import hpp from 'hpp';
 import cookieParser from 'cookie-parser';
 import { pinoHttp } from 'pino-http';
-import rateLimit from 'express-rate-limit';
+import { rateLimit } from 'express-rate-limit';
 import { xss } from 'express-xss-sanitizer';
 import swaggerUi from 'swagger-ui-express';
 

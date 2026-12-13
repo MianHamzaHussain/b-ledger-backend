@@ -37,7 +37,7 @@ router.use(protect);
  *       - { in: query, name: limit, schema: { type: integer, maximum: 20 } }
  *       - { in: query, name: includeHidden, schema: { type: string, enum: ['true', 'false'] } }
  *     responses:
- *       200: { description: A page of { _id, name, isActive } }
+ *       200: { description: "A page of brands: _id, name, isActive" }
  *       403: { description: No permission that allows picking a brand }
  *       404: { description: Business not found, or outside your businesses }
  */
