@@ -17,10 +17,9 @@ Node.js · Express · MongoDB · Socket.io · JWT auth.
 The same notes as the workspace `CLAUDE.md` §7, kept here because that file is not in a repo. The plan is
 [`docs/plans/PLAN-round27.md`](docs/plans/PLAN-round27.md). Order: Part S, then the round, then two-step sign-in, **backend first**.
 
-- **Round 27, Part S (Node 26 and security).** Back up first. On the VPS: `nvm install 26.15.0 && nvm alias default 26.15.0`,
-  and upgrade `/usr/bin/node` to 26 the way it was installed (both `node -v` and `/usr/bin/node -v` must say v26; keep 24 in nvm
-  for a rollback). Run the read-only count `db.refreshtokens.countDocuments({ session: { $exists: false }, expiresAt: { $gt:
-new Date() } })` — it must be 0 before the backend merges. Then merge the backend, check health and the log for deprecations,
+- **Round 27, Part S (Node 26 and security).** Back up first. On the VPS the system Node (`/usr/bin/node`) must be 26 —
+  there is no nvm there, and the deploy stops if `node -v` is not the major `.nvmrc` pins.
+  Run the read-only count `db.refreshtokens.countDocuments({ session: { $exists: false }, expiresAt: { $gt: new Date() } })` — it must be 0 before the backend merges. Then merge the backend, check health and the log for deprecations,
   then the frontend. Behaviour: a token or cookie with no device session is refused, and a temporary password now blocks every
   call but me / change password / sign out. Ops to decide or do: clock synchronized (`timedatectl`), security headers on the
   web app's nginx site (CSP report-only first, allowing `img-src 'self' data:`), rotate the inherited VAPID keys, and turn
