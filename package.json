@@ -46,7 +46,7 @@
     "hpp": "^0.2.3",
     "jsonwebtoken": "^9.0.0",
     "mongoose": "^9.9.3",
-    "nodemailer": "^10.2.1",
+    "nodemailer": "^10.6.6",
     "otplib": "13.6.0",
     "pdf-lib": "1.17.1",
     "pdfjs-dist": "4.10.38",
