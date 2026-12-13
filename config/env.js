@@ -51,3 +51,9 @@ const softMissing = RECOMMENDED.filter(isBlank);
 if (softMissing.length) {
   console.warn(`Note: optional env not set (using defaults): ${softMissing.join(', ')}`);
 }
+
+if (!/^[0-9a-fA-F]{64}$/.test(process.env.TWO_STEP_SECRET_KEY ?? '')) {
+  console.warn(
+    'Note: TWO_STEP_SECRET_KEY is missing or not 64 characters of 0-9 and a-f — two-step sign-in can not be set up.'
+  );
+}

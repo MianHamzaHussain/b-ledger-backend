@@ -27,6 +27,10 @@ export const createSession = (userId, req, extra = {}) =>
 export const sessionIsLive = async (sessionId, userId) =>
   Boolean(await Session.exists({ _id: sessionId, user: userId }));
 
+/** The signed-in device behind a token, or null when it was signed out. */
+export const liveSession = (sessionId, userId) =>
+  Session.findOne({ _id: sessionId, user: userId }).select('twoStepAt').lean();
+
 /** One write a minute per session at most — "last active" is a guide, not an audit trail. */
 const WRITE_EVERY_MS = 60_000;
 const lastTouched = new Map();

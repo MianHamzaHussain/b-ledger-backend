@@ -122,6 +122,20 @@ const UserSchema = new mongoose.Schema(
      * a stateless JWT can't otherwise be recalled. `select: false` keeps it out
      * of API responses; `protect` re-requests it explicitly.
      */
+    /** Two-step sign-in (an authenticator app). Only `enabledAt` is ever readable without asking for the rest. */
+    twoStep: {
+      secret: { type: String, select: false },
+      enabledAt: { type: Date },
+      /** The last accepted 30-second step, so one code can not be used twice. */
+      lastStep: { type: Number, select: false },
+      backupCodes: {
+        type: [{ _id: false, hash: String, usedAt: Date }],
+        select: false,
+        default: undefined
+      },
+      failedCount: { type: Number, select: false },
+      lockedUntil: { type: Date, select: false }
+    },
     tokenVersion: { type: Number, default: 0, select: false },
     /**
      * Coarse fingerprints (browser|system|kind, never an address) of devices this person has signed in
@@ -144,7 +158,15 @@ const UserSchema = new mongoose.Schema(
   },
   {
     timestamps: true,
-    toJSON: { virtuals: true },
+    toJSON: {
+      virtuals: true,
+      // Nothing about two-step leaves the server but whether it is on.
+      transform: (doc, ret) => {
+        ret.twoStepOn = Boolean(ret.twoStep?.enabledAt);
+        delete ret.twoStep;
+        return ret;
+      }
+    },
     toObject: { virtuals: true }
   }
 );

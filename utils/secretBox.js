@@ -11,46 +11,56 @@ import ErrorResponse from './errorResponse.js';
  * (a backup, say) does not reveal anyone's key. Without it, connecting a courier is refused with a
  * clear message instead of storing the key in the clear.
  */
-const keyBytes = () => {
-  const hex = process.env.COURIER_SECRET_KEY ?? '';
+const keyBytes = (name = 'COURIER_SECRET_KEY') => {
+  const hex = process.env[name] ?? '';
+  const courier = name === 'COURIER_SECRET_KEY';
   if (!hex.trim()) {
     throw new ErrorResponse(
-      'Courier connections are not set up on this server yet (COURIER_SECRET_KEY is missing)',
+      courier
+        ? 'Courier connections are not set up on this server yet (COURIER_SECRET_KEY is missing)'
+        : `The server is not ready for two-step sign-in yet (${name} is missing)`,
       503
     );
   }
   // Present but wrong is a different fix from missing: say which, so nobody hunts for a line that is there.
   if (!/^[0-9a-fA-F]{64}$/.test(hex)) {
     throw new ErrorResponse(
-      'COURIER_SECRET_KEY is set but not valid: it must be exactly 64 characters, using only 0-9 and a-f',
+      `${name} is set but not valid: it must be exactly 64 characters, using only 0-9 and a-f`,
       503
     );
   }
   return Buffer.from(hex, 'hex');
 };
 
-export const encryptSecret = plain => {
+/** True when a usable key of this name is in the environment. */
+export const keyIsReady = name => /^[0-9a-fA-F]{64}$/.test(process.env[name] ?? '');
+
+export const encryptSecret = (plain, keyName) => {
   const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv('aes-256-gcm', keyBytes(), iv);
+  const cipher = crypto.createCipheriv('aes-256-gcm', keyBytes(keyName), iv);
   const body = Buffer.concat([cipher.update(String(plain), 'utf8'), cipher.final()]);
   return ['v1', iv, cipher.getAuthTag(), body]
     .map(p => (Buffer.isBuffer(p) ? p.toString('base64') : p))
     .join(':');
 };
 
-export const decryptSecret = saved => {
+export const decryptSecret = (saved, keyName) => {
   const [version, iv, tag, body] = String(saved ?? '').split(':');
   if (version !== 'v1' || !iv || !tag || !body) {
-    throw new ErrorResponse('The saved courier key is unreadable — enter it again', 500);
+    throw new ErrorResponse('The saved key is unreadable — enter it again', 500);
   }
   try {
-    const decipher = crypto.createDecipheriv('aes-256-gcm', keyBytes(), Buffer.from(iv, 'base64'));
+    const decipher = crypto.createDecipheriv(
+      'aes-256-gcm',
+      keyBytes(keyName),
+      Buffer.from(iv, 'base64')
+    );
     decipher.setAuthTag(Buffer.from(tag, 'base64'));
     return Buffer.concat([decipher.update(Buffer.from(body, 'base64')), decipher.final()]).toString(
       'utf8'
     );
   } catch (err) {
     if (err instanceof ErrorResponse) throw err;
-    throw new ErrorResponse('The saved courier key can not be opened — enter it again', 500);
+    throw new ErrorResponse('The saved key can not be opened — enter it again', 500);
   }
 };

@@ -14,6 +14,23 @@ import {
   signOutOtherSessions
 } from '../controllers/authController.js';
 import { protect } from '../middlewares/auth.js';
+import {
+  verifyTwoStep,
+  setupTwoStep,
+  finishTwoStepSetup,
+  getTwoStep,
+  startOwnTwoStep,
+  finishOwnTwoStep,
+  makeNewBackupCodes,
+  disableTwoStep
+} from '../controllers/twoStepController.js';
+import {
+  verifyTwoStepSchema,
+  setupTwoStepSchema,
+  finishTwoStepSchema,
+  backupCodesSchema,
+  disableTwoStepSchema
+} from '../schemas/twoStep.js';
 import { validate } from '../middlewares/validate.js';
 import {
   loginSchema,
@@ -255,5 +272,46 @@ router.post('/sessions/sign-out-others', protect, signOutOtherSessions);
  *       404: { description: Not one of your devices }
  */
 router.delete('/sessions/:id', protect, deleteSession);
+
+/** The code step has its own limit, apart from the password one. */
+const codeLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  message: { success: false, error: 'Too many attempts. Please try again in 15 minutes.' },
+  standardHeaders: true,
+  legacyHeaders: false
+});
+
+/**
+ * @swagger
+ * /auth/two-step/verify:
+ *   post: { summary: Finish a sign-in with a 6-digit or backup code, tags: [Auth], responses: { 200: { description: Signed in }, 401: { description: Wrong or too late }, 429: { description: Locked } } }
+ * /auth/two-step/setup:
+ *   post: { summary: Start setting up while signing in (QR and key), tags: [Auth], responses: { 200: { description: QR and key } } }
+ * /auth/two-step/setup/finish:
+ *   post: { summary: Prove the app has the key; signs in and returns backup codes once, tags: [Auth], responses: { 200: { description: Signed in } } }
+ * /auth/two-step:
+ *   get: { summary: Your two-step status, tags: [Auth], security: [{ bearerAuth: [] }], responses: { 200: { description: Status } } }
+ *   delete: { summary: Turn your own off (password and code), tags: [Auth], security: [{ bearerAuth: [] }], responses: { 200: { description: Off } } }
+ * /auth/two-step/start:
+ *   post: { summary: Start setting up from your account, tags: [Auth], security: [{ bearerAuth: [] }], responses: { 200: { description: QR and key } } }
+ * /auth/two-step/start/finish:
+ *   post: { summary: Finish setting up from your account, tags: [Auth], security: [{ bearerAuth: [] }], responses: { 200: { description: Backup codes } } }
+ * /auth/two-step/backup-codes:
+ *   post: { summary: Ten new backup codes, tags: [Auth], security: [{ bearerAuth: [] }], responses: { 200: { description: Codes } } }
+ */
+router.post('/two-step/verify', codeLimiter, validate(verifyTwoStepSchema), verifyTwoStep);
+router.post('/two-step/setup', codeLimiter, validate(setupTwoStepSchema), setupTwoStep);
+router.post(
+  '/two-step/setup/finish',
+  codeLimiter,
+  validate(finishTwoStepSchema),
+  finishTwoStepSetup
+);
+router.get('/two-step', protect, getTwoStep);
+router.post('/two-step/start', protect, startOwnTwoStep);
+router.post('/two-step/start/finish', protect, validate(finishTwoStepSchema), finishOwnTwoStep);
+router.post('/two-step/backup-codes', protect, validate(backupCodesSchema), makeNewBackupCodes);
+router.delete('/two-step', protect, validate(disableTwoStepSchema), disableTwoStep);
 
 export default router;

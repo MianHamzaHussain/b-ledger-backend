@@ -6,6 +6,9 @@ import asyncHandler from '../middlewares/asyncHandler.js';
 import User from '../models/User.js';
 import getPasswordResetEmail from '../templates/emails/passwordReset.js';
 import logger from '../utils/logger.js';
+import { getSecurity } from '../utils/appSettings.js';
+import { makeTicket } from '../utils/twoStep.js';
+import Session from '../models/Session.js';
 import {
   REFRESH_COOKIE,
   issueRefreshToken,
@@ -35,15 +38,40 @@ import { passwordProblem } from '../utils/passwordRule.js';
  * Starts a Session for this device: both tokens carry it, so this device can be listed and
  * signed out on its own ("Where you are signed in").
  */
-const sendTokenResponse = async (user, statusCode, res, req) => {
-  const session = await createSession(user._id, req);
+const sendTokenResponse = async (user, statusCode, res, req, { twoStepAt, extra } = {}) => {
+  const session = await createSession(user._id, req, twoStepAt ? { twoStepAt } : {});
   const { token, expiresAt } = await issueRefreshToken(user._id, session._id);
   res.cookie(REFRESH_COOKIE, token, refreshCookieOptions(expiresAt));
   res.status(statusCode).json({
     success: true,
     token: user.getSignedJwtToken(session._id),
-    mustChangePassword: Boolean(user.mustChangePassword)
+    mustChangePassword: Boolean(user.mustChangePassword),
+    ...extra
   });
+};
+
+/**
+ * The one place a sign-in is finished: the new-device note and `lastLogin` happen only here, so a password without
+ * the code neither records the device nor counts as a sign-in.
+ */
+export const completeSignIn = async (user, res, req, options) => {
+  // A device this person has not used before gets an email — checked BEFORE lastLogin moves, because
+  // a first-ever sign-in must record the device silently.
+  const outcome = await noteSignIn(user, req);
+  logger.info({ userId: String(user._id), outcome, ip: req.ip }, 'sign-in');
+  // updateOne rather than save() to skip the password-hash hook on an unchanged password.
+  await User.updateOne({ _id: user._id }, { $set: { lastLogin: new Date() } });
+  await sendTokenResponse(user, 200, res, req, options);
+};
+
+/** When a second step is due, answer with a ticket and nothing else: no token, cookie or session. */
+const secondStepDue = async (user, res, req) => {
+  const enabled = Boolean(user.twoStep?.enabledAt);
+  if (!enabled && !(await getSecurity()).requireTwoStep) return false;
+  const purpose = enabled ? 'code' : 'setup';
+  const ticket = await makeTicket(user._id, purpose, req);
+  res.status(200).json({ success: true, twoStep: purpose, ticket });
+  return true;
 };
 
 /**
@@ -76,16 +104,8 @@ export const login = asyncHandler(async (req, res, next) => {
     return next(new ErrorResponse('Your account is inactive. Please contact administrator.', 401));
   }
 
-  // A device this person has not used before gets an email — checked BEFORE lastLogin moves, because
-  // a first-ever sign-in must record the device silently.
-  const outcome = await noteSignIn(user, req);
-  logger.info({ userId: String(user._id), outcome, ip: req.ip }, 'sign-in');
-
-  // Stamp the sign-in (drives "last login" and the verified badge). updateOne
-  // rather than save() to skip the password-hash hook on an unchanged password.
-  await User.updateOne({ _id: user._id }, { $set: { lastLogin: new Date() } });
-
-  await sendTokenResponse(user, 200, res, req);
+  if (await secondStepDue(user, res, req)) return;
+  await completeSignIn(user, res, req);
 });
 
 /**
@@ -171,9 +191,11 @@ export const updatePassword = asyncHandler(async (req, res, next) => {
   await user.save();
   // The version bump only kills access tokens; every device's session and refresh cookie must go
   // too, or they sign straight back in. The response below starts a fresh session for THIS device.
+  // The new session for this device keeps the second step the old one passed.
+  const current = await Session.findById(req.sid).select('twoStepAt').lean();
   await revokeOtherSessions(user._id);
 
-  await sendTokenResponse(user, 200, res, req);
+  await sendTokenResponse(user, 200, res, req, { twoStepAt: current?.twoStepAt });
 });
 
 /**
@@ -256,6 +278,8 @@ export const resetPassword = asyncHandler(async (req, res, next) => {
   await user.save();
   await revokeOtherSessions(user._id);
 
+  // A reset link never skips the second step.
+  if (await secondStepDue(user, res, req)) return;
   await sendTokenResponse(user, 200, res, req);
 });
 

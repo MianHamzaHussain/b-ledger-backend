@@ -4,7 +4,8 @@ import User from '../models/User.js';
 import { getAllowedOrigins } from './cors.js';
 import { userCan } from './permissions.js';
 import { createPresence, stampLastActive } from './presence.js';
-import { sessionIsLive } from './sessions.js';
+import { liveSession } from './sessions.js';
+import { getSecurity } from './appSettings.js';
 
 let io;
 
@@ -50,7 +51,8 @@ export const authenticateSocketToken = async token => {
   if ((decoded.tokenVersion ?? 0) !== (user.tokenVersion ?? 0)) {
     throw new Error('Authentication error: Invalid or expired token');
   }
-  if (!decoded.sid || !(await sessionIsLive(decoded.sid, user._id))) {
+  const session = decoded.sid ? await liveSession(decoded.sid, user._id) : null;
+  if (!session || (!session.twoStepAt && (await getSecurity()).requireTwoStep)) {
     throw new Error('Authentication error: Invalid or expired token');
   }
   if (user.mustChangePassword) {

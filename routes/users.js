@@ -8,6 +8,7 @@ import User from '../models/User.js';
 import { userCreateSchema, userUpdateSchema } from '../schemas/users.js';
 import {
   getUsers,
+  resetUserTwoStep,
   getUser,
   createUser,
   updateUser,
@@ -39,6 +40,18 @@ router.use(protect);
  *       404: { description: User not found }
  */
 // Literal sub-path before the parameterised /:id routes.
+/**
+ * @swagger
+ * /users/{id}/two-step/reset:
+ *   post: { summary: Reset a person's two-step sign-in (lost phone), tags: [Users], security: [{ bearerAuth: [] }], responses: { 200: { description: Reset and signed out }, 404: { description: Not found or not yours } } }
+ */
+router.post(
+  '/:id/two-step/reset',
+  can('users', 'update'),
+  loadUser({ manage: true }),
+  resetUserTwoStep
+);
+
 router.post('/:id/reinvite', can('users', 'create'), loadUser({ manage: true }), reinviteUser);
 
 /**

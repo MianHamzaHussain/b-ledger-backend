@@ -24,6 +24,8 @@ const SessionSchema = new mongoose.Schema(
     rotatedAt: { type: Date },
     /** The one rotated token already answered inside the grace window; a second replay of it is a copy (revoke). */
     recoveredHash: { type: String, select: false },
+    /** Set only when this device passed the second step. */
+    twoStepAt: { type: Date },
     expiresAt: { type: Date, required: true }
   },
   { timestamps: true }

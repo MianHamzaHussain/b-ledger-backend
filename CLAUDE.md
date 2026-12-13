@@ -1857,6 +1857,21 @@ copied into `test/fixtures/tcs/`. The old client-id / secret sign-in is gone: TC
 
 ---
 
+## 10.19 Two-step sign-in (`utils/twoStep.js`, `controllers/twoStepController.js`)
+
+Authenticator-app codes only (TOTP, 6 digits, 30 s). **A session exists only after every sign-in step**: when a second step is due,
+`login` and `resetPassword` answer `{ success, twoStep: 'code'|'setup', ticket }` and nothing else (no token, cookie or session;
+`lastLogin` and the new-device note happen only in `completeSignIn`). These replies are not the `data` envelope, on purpose.
+A ticket is hashed, lasts 5 min (`code`) or 15 (`setup`) and is used once. A code is accepted only after the last used step (one
+conditional write), so it can not be replayed; 5 wrong end the ticket, 10 in a row lock for 15 minutes and email once. Backup codes:
+10, shown once, stored as SHA-256. The secret is encrypted with its own key `TWO_STEP_SECRET_KEY`.
+
+**The switch** (`PUT /system/settings/security`, resource `settings`, never delegated): turning it on needs the key, the Admin's own
+two-step and a session that passed it, and deletes every session without `twoStepAt`. While on, `protect` and the socket refuse such
+a session (401). A person can turn their own off only while it is off. `POST /users/:id/two-step/reset` (delegation rules, never
+yourself) clears it and signs them out. **Break-glass, on the server:** `npm run two-step:reset -- --user <email|phone> [--switch-off]
+[--apply]`. Sessions carry `twoStepAt`; a password change keeps the current device's.
+
 ## 11. Known Gaps
 
 Honest list. Nothing here is a blocker for building features, but each will

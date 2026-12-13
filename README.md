@@ -12,6 +12,12 @@ Node.js · Express · MongoDB · Socket.io · JWT auth.
 
 ---
 
+## Two-step sign-in
+
+Add `TWO_STEP_SECRET_KEY` (64 hex characters, its own, never the courier key) to `.env` and back it up off the server: losing it means
+everyone sets up two-step again. If nobody can sign in (lost key, or the only Admin lost their phone and codes), on the server:
+`npm run two-step:reset -- --user <email|phone> --switch-off --apply` (without `--apply` it only says what it would do).
+
 ## Table of contents
 
 - [Prerequisites](#prerequisites)

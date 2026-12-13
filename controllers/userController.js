@@ -4,6 +4,7 @@ import asyncHandler from '../middlewares/asyncHandler.js';
 import ErrorResponse from '../utils/errorResponse.js';
 import User from '../models/User.js';
 import Role from '../models/Role.js';
+import { clearTwoStep, twoStepDeps } from '../utils/twoStep.js';
 import sendEmail from '../utils/sendEmail.js';
 import { getInvitationEmail } from '../templates/emails/invitation.js';
 import logger from '../utils/logger.js';
@@ -259,6 +260,34 @@ export const deleteUserSession = asyncHandler(async (req, res, next) => {
     { by: req.user.id, userId: String(user._id), session: req.params.sid },
     'session removed by admin'
   );
+  res.status(200).json({ success: true, data: {} });
+});
+
+/**
+ * @desc      Reset a person's two-step sign-in (a lost phone)
+ * @route     POST /api/v1/users/:id/two-step/reset
+ * @access    Private (users:update, the delegation rules apply; never yourself)
+ */
+export const resetUserTwoStep = asyncHandler(async (req, res, next) => {
+  if (String(req.params.id) === String(req.user.id)) {
+    return next(new ErrorResponse('Ask another Admin to reset yours', 400));
+  }
+  const user = await User.findById(req.params.id);
+  if (!user) return next(new ErrorResponse('User not found', 404));
+  await clearTwoStep(user._id);
+  await revokeOtherSessions(user._id);
+  await User.updateOne({ _id: user._id }, { $inc: { tokenVersion: 1 } });
+  logger.info({ by: req.user.id, userId: String(user._id) }, 'two-step reset by admin');
+  try {
+    await twoStepDeps.send({
+      email: user.email,
+      subject: 'Your two-step sign-in was reset',
+      message:
+        'An administrator reset two-step sign-in on your B Ledger account. You will set it up again when you sign in.'
+    });
+  } catch (err) {
+    logger.error({ err: err.message }, 'two-step reset email failed');
+  }
   res.status(200).json({ success: true, data: {} });
 });
 

@@ -43,6 +43,12 @@ const logger = pino({
       'req.headers.cookie',
       'res.headers["set-cookie"]',
       'password',
+      'req.body.code',
+      'req.body.ticket',
+      'req.body.password',
+      '*.backupCodes',
+      '*.secret',
+      '*.key',
       '*.password',
       // A courier key is typed once into the connect box — never written to a log.
       'req.body.token',

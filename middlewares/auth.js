@@ -3,7 +3,8 @@ import asyncHandler from './asyncHandler.js';
 import ErrorResponse from '../utils/errorResponse.js';
 import User from '../models/User.js';
 import { touchActive } from '../utils/presence.js';
-import { sessionIsLive, touchSession } from '../utils/sessions.js';
+import { liveSession, touchSession } from '../utils/sessions.js';
+import { getSecurity } from '../utils/appSettings.js';
 
 /**
  * The only routes a person with a temporary password may use. Everything else is refused until they set
@@ -67,7 +68,12 @@ const protect = asyncHandler(async (req, res, next) => {
   // The device this token was issued to must still be signed in: signing one device out (or an
   // admin removing it) deletes its Session, and that kills its token on the very next request.
   // Every token carries `sid`; one without it is refused.
-  if (!decoded.sid || !(await sessionIsLive(decoded.sid, req.user._id))) {
+  const session = decoded.sid ? await liveSession(decoded.sid, req.user._id) : null;
+  if (!session) {
+    return next(new ErrorResponse('Not authorized to access this route', 401));
+  }
+  // While two-step is required, a device that never passed it is not fully signed in.
+  if (!session.twoStepAt && (await getSecurity()).requireTwoStep) {
     return next(new ErrorResponse('Not authorized to access this route', 401));
   }
   req.sid = decoded.sid;
