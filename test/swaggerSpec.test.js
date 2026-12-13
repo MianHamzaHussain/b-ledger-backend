@@ -10,5 +10,5 @@ test('the API docs still find the route files', () => {
   assert.ok(paths.includes('/auth/login'));
   assert.ok(paths.includes('/orders/{id}'));
   // A block with a YAML mistake is skipped with only a log line: Brands once went missing that way.
-  assert.ok(paths.includes('/brands'));
+  assert.ok(paths.includes('/brands/lookup'));
 });
