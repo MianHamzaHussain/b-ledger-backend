@@ -81,22 +81,15 @@ jobs:
         run: |
           ssh -i ~/.ssh/deploy_key -p "$PORT" -o BatchMode=yes "$USER@$HOST" 'bash -s' <<'REMOTE'
           set -euo pipefail
-          # A non-interactive SSH shell doesn't load nvm; node/npm/pm2 live there.
-          export NVM_DIR="$HOME/.nvm"
 
           cd /var/www/sites/b-ledger-backend
           # --ff-only: a server with local edits fails loudly instead of being overwritten.
           git pull --ff-only origin master
-          # Build and run must use the same Node: nvm builds, /usr/bin/node runs the service.
-          # nvm is not written for `set -eu`: load and run it with those off, then check the result strictly below.
-          set +eu
-          . "$NVM_DIR/nvm.sh"
-          nvm install >/dev/null
-          set -eu
-          want="v$(tr -d ' \r\n' < .nvmrc)"
-          [ "$(node -v)" = "$want" ] || { echo "nvm gave $(node -v), .nvmrc wants $want" >&2; exit 1; }
-          system="$(/usr/bin/node -v)"
-          [ "${system%%.*}" = "${want%%.*}" ] || { echo "/usr/bin/node is $system, needs ${want%%.*}" >&2; exit 1; }
+          # The server has one Node, the system one (no nvm). It must be the major .nvmrc pins: a deploy never runs
+          # on another Node. Patch releases are taken by apt, so only the major is compared.
+          want="$(tr -d ' \r\n' < .nvmrc)"
+          have="$(node -p 'process.versions.node')"
+          [ "${have%%.*}" = "${want%%.*}" ] || { echo "The server has Node $have, .nvmrc wants $want" >&2; exit 1; }
           npm ci --omit=dev
           # systemd supervises the API (ops/systemd). The pm2 branch is only for a
           # server that has not been switched over yet; delete it afterwards.
