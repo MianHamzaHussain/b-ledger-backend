@@ -286,6 +286,7 @@ export const getCustomerHistory = asyncHandler(async (req, res) => {
     data: {
       customer: {
         _id: customer._id,
+        business: customer.business,
         name: customer.name,
         phone: customer.phone,
         city: customer.city,
