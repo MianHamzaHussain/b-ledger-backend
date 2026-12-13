@@ -83,13 +83,16 @@ jobs:
           set -euo pipefail
           # A non-interactive SSH shell doesn't load nvm; node/npm/pm2 live there.
           export NVM_DIR="$HOME/.nvm"
-          . "$NVM_DIR/nvm.sh"
 
           cd /var/www/sites/b-ledger-backend
           # --ff-only: a server with local edits fails loudly instead of being overwritten.
           git pull --ff-only origin master
           # Build and run must use the same Node: nvm builds, /usr/bin/node runs the service.
+          # nvm is not written for `set -eu`: load and run it with those off, then check the result strictly below.
+          set +eu
+          . "$NVM_DIR/nvm.sh"
           nvm install >/dev/null
+          set -eu
           want="v$(tr -d ' \r\n' < .nvmrc)"
           [ "$(node -v)" = "$want" ] || { echo "nvm gave $(node -v), .nvmrc wants $want" >&2; exit 1; }
           system="$(/usr/bin/node -v)"
