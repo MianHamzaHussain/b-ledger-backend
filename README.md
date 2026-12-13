@@ -12,6 +12,28 @@ Node.js · Express · MongoDB · Socket.io · JWT auth.
 
 ---
 
+## Round 27 rollout (`feat/round27`)
+
+The same notes as the workspace `CLAUDE.md` §7, kept here because that file is not in a repo. The plan is
+[`docs/plans/PLAN-round27.md`](docs/plans/PLAN-round27.md). Order: Part S, then the round, then two-step sign-in, **backend first**.
+
+- **Round 27, Part S (Node 26 and security).** Back up first. On the VPS: `nvm install 26.15.0 && nvm alias default 26.15.0`,
+  and upgrade `/usr/bin/node` to 26 the way it was installed (both `node -v` and `/usr/bin/node -v` must say v26; keep 24 in nvm
+  for a rollback). Run the read-only count `db.refreshtokens.countDocuments({ session: { $exists: false }, expiresAt: { $gt:
+new Date() } })` — it must be 0 before the backend merges. Then merge the backend, check health and the log for deprecations,
+  then the frontend. Behaviour: a token or cookie with no device session is refused, and a temporary password now blocks every
+  call but me / change password / sign out. Ops to decide or do: clock synchronized (`timedatectl`), security headers on the
+  web app's nginx site (CSP report-only first, allowing `img-src 'self' data:`), rotate the inherited VAPID keys, and turn
+  `ALLOW_DATA_RESET` off if no longer needed.
+- **Round 27 rollout** (branch `feat/round27` in both repos, one PR each, **backend first**). No data migration; the new journal
+  index `{business, lines.party, date}` builds at boot (check the log). In order: Part S below, then the rest of the round —
+  10 rows per load everywhere, newest-first Khata, the courier check before saving a typed number, material on draft batches,
+  one business on screen and the business search. The old `GET /parties/:id/statement` and `getPartner.rows` stay for phones still on
+  the old app: delete them in the next PR.
+- **Two-step sign-in rollout** (same branch, after Part S). Add `TWO_STEP_SECRET_KEY` (64 hex, **new**) to the API `.env`, restart and back it
+  up off the server. Deploy backend then frontend. The Admin sets up their own first (account menu), saves the backup codes, signs out and in
+  with a code, then Settings → switch on. Tell staff to have their phone and an authenticator app. Recovery: `npm run two-step:reset` (backend README).
+
 ## Two-step sign-in
 
 Add `TWO_STEP_SECRET_KEY` (64 hex characters, its own, never the courier key) to `.env` and back it up off the server: losing it means
