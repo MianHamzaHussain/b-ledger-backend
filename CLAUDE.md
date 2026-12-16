@@ -1857,6 +1857,15 @@ copied into `test/fixtures/tcs/`. The old client-id / secret sign-in is gone: TC
 
 ---
 
+## 10.20 Where your money is (`utils/holdings.js`)
+
+`GET /finance/reports/holdings?business=` (`reports:read`, amounts in paisa, always today). **Stock total** = every size's pieces on the
+shelf (`max(0, stock + reserved)`) × cost price. **Opening** = the signed Opening balances (3200) amounts in `batch` entries (stock) and
+`material` entries (materials) — signed so a corrected or taken-back batch counts once. **Rest** = total − opening, and may be below
+zero. Parcels dispatched and not delivered are shown apart (`onTheWay`, at the order's cost): they left the shelf but not the books, so
+the stock list and the books differ by design. Without `costs:read` the value fields are absent; without `journal:read` `money` is absent.
+`GET /finance/journal/kinds` lists a business's entry kinds with counts.
+
 ## 10.19 Two-step sign-in (`utils/twoStep.js`, `controllers/twoStepController.js`)
 
 Authenticator-app codes only (TOTP, 6 digits, 30 s). **A session exists only after every sign-in step**: when a second step is due,
