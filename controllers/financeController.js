@@ -20,6 +20,7 @@ import { resolveMoney } from '../utils/moneyAccounts.js';
 import { cashbook, cashbookPage, moneySummary } from '../utils/cashbook.js';
 import { courierWalletParcels, courierWalletSummary } from '../utils/courierWalletStatement.js';
 import { inScope } from '../utils/scope.js';
+import { holdings } from '../utils/holdings.js';
 import { undoCourierInvoice, undoCourierInvoiceMoney } from '../utils/courierInvoice.js';
 import { courierServiceOf } from '../utils/couriers/service.js';
 import {
@@ -507,6 +508,21 @@ export const getProfitAndLoss = asyncHandler(async (req, res, next) => {
   const business = requireBusiness(req, next);
   if (!business) return;
   res.status(200).json({ success: true, data: await profitAndLoss(business, req.query) });
+});
+
+/**
+ * @desc   Where the money is: stock, material, cash, what is owed — with the opening part said apart
+ * @route  GET /api/v1/finance/reports/holdings?business=  (reports:read; values need costs:read, money journal:read)
+ */
+export const getHoldings = asyncHandler(async (req, res, next) => {
+  const { business } = req.query;
+  if (!inScope(req, business)) return next(new ErrorResponse('Business not found', 404));
+  const data = await holdings(business, {
+    mayCost: userCan(req.user, 'costs', 'read'),
+    mayMoney: userCan(req.user, 'journal', 'read'),
+    user: req.user
+  });
+  res.status(200).json({ success: true, data });
 });
 
 /**
