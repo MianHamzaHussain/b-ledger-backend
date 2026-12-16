@@ -59,6 +59,7 @@ import {
   getAccounts,
   getTrialBalance,
   getJournal,
+  getJournalKinds,
   getHoldings,
   reverseJournalEntry,
   getProfitAndLoss,
@@ -744,6 +745,25 @@ router.post(
  *                     - { account: { code: "3000", name: Owner's Capital, type: equity }, debitPaisa: 0, creditPaisa: 10000000 }
  */
 router.get('/journal', can('journal', 'read'), getJournal);
+
+/**
+ * @swagger
+ * /finance/journal/kinds:
+ *   get:
+ *     summary: The kinds of entry this business has, with counts
+ *     tags: [Finance]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters: [{ in: query, name: business, required: true, schema: { type: string } }]
+ *     responses:
+ *       200: { description: "kind and count rows" }
+ *       404: { description: Not your business }
+ */
+router.get(
+  '/journal/kinds',
+  can('journal', 'read'),
+  validateQuery(businessOnlyQuerySchema),
+  getJournalKinds
+);
 
 /**
  * @swagger

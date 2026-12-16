@@ -526,6 +526,26 @@ export const getHoldings = asyncHandler(async (req, res, next) => {
 });
 
 /**
+ * @desc   The kinds of entry this business has, most first — the Books type filter
+ * @route  GET /api/v1/finance/journal/kinds?business=  (journal:read)
+ */
+export const getJournalKinds = asyncHandler(async (req, res, next) => {
+  const { business } = req.query;
+  if (!inScope(req, business)) return next(new ErrorResponse('Business not found', 404));
+  const rows = await JournalEntry.aggregate([
+    { $match: { business: new mongoose.Types.ObjectId(String(business)) } },
+    {
+      $group: {
+        _id: { $ifNull: ['$source.kind', JOURNAL_SOURCES.MANUAL] },
+        count: { $sum: 1 }
+      }
+    },
+    { $sort: { count: -1, _id: 1 } }
+  ]);
+  res.status(200).json({ success: true, data: rows.map(r => ({ kind: r._id, count: r.count })) });
+});
+
+/**
  * @desc   What the owners took for home and personal use, month by month — beside each month's profit and
  *         what was left in the business. Not a business cost, so it never lowers profit. Partner names
  *         show only to people who may read partners; everyone else sees one "Owner" row.

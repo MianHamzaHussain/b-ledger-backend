@@ -20,7 +20,7 @@ import ProductionBatch from '../models/ProductionBatch.js';
 import { createBatch, closeBatch, updateBatch } from '../controllers/productionController.js';
 import { takeBackBatch } from '../utils/batchTakeBack.js';
 import { buyMaterial, adjustMaterial } from '../controllers/materialController.js';
-import { getHoldings } from '../controllers/financeController.js';
+import { getHoldings, getJournalKinds } from '../controllers/financeController.js';
 import { openingByKind } from '../utils/holdings.js';
 import { accountByCode, CODES } from '../utils/chartOfAccounts.js';
 import { postEntry, reverseEntry } from '../utils/ledger.js';
@@ -209,7 +209,7 @@ test('costs and money are left out, not zeroed, for people who may not see them'
   assert.equal(data.onTheWay.costPaisa, undefined);
 });
 
-test('another business is not found', async () => {
+test('another business is not found, and kinds are counted per business', async () => {
   const biz = await makeBusiness();
   const other = await makeBusiness({ name: 'Other' });
   await assert.rejects(
@@ -220,6 +220,34 @@ test('another business is not found', async () => {
     }),
     e => e.statusCode === 404
   );
+  const opening = await accountByCode(biz._id, CODES.OPENING_BALANCES);
+  const cash = await accountByCode(biz._id, CODES.CASH);
+  const post = kind =>
+    postEntry({
+      business: biz._id,
+      memo: kind,
+      source: { kind },
+      lines: [
+        { account: cash._id, debitPaisa: 100 },
+        { account: opening._id, creditPaisa: 100 }
+      ],
+      userId
+    });
+  await post('expense');
+  await post('expense');
+  await post('capital');
+  const kinds = (
+    await runHandler(getJournalKinds, {
+      user: admin,
+      query: { business: String(biz._id) },
+      accessFilter: {}
+    })
+  ).body.data;
+  assert.deepEqual(kinds, [
+    { kind: 'expense', count: 2 },
+    { kind: 'capital', count: 1 }
+  ]);
+  assert.equal(await JournalEntry.countDocuments({ business: other._id }), 0);
 });
 
 test('opening entries are found through the account index', async () => {
