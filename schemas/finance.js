@@ -154,6 +154,9 @@ const business = z
   .string({ error: 'Select a business' })
   .regex(/^[0-9a-fA-F]{24}$/, 'Select a business');
 
+/** Reports and lists that take only the business. */
+export const businessOnlyQuerySchema = z.object({ business });
+
 /** The cash book: `cash` / `bank` (the original two), a money account id, or a partner's running account. */
 export const cashbookQuerySchema = z.object({
   business,

@@ -24,6 +24,7 @@ import {
   moneyAccountUpdateSchema,
   transferSchema,
   cashbookQuerySchema,
+  businessOnlyQuerySchema,
   cashbookEntriesQuerySchema,
   courierWalletQuerySchema,
   courierWalletParcelsQuerySchema,
@@ -58,6 +59,8 @@ import {
   getAccounts,
   getTrialBalance,
   getJournal,
+  getJournalKinds,
+  getHoldings,
   reverseJournalEntry,
   getProfitAndLoss,
   getOwnerDraws,
@@ -745,6 +748,25 @@ router.get('/journal', can('journal', 'read'), getJournal);
 
 /**
  * @swagger
+ * /finance/journal/kinds:
+ *   get:
+ *     summary: The kinds of entry this business has, with counts
+ *     tags: [Finance]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters: [{ in: query, name: business, required: true, schema: { type: string } }]
+ *     responses:
+ *       200: { description: "kind and count rows" }
+ *       404: { description: Not your business }
+ */
+router.get(
+  '/journal/kinds',
+  can('journal', 'read'),
+  validateQuery(businessOnlyQuerySchema),
+  getJournalKinds
+);
+
+/**
+ * @swagger
  * /finance/journal/{id}/reverse:
  *   post:
  *     summary: Reverse a posted entry (audit-safe undo — posts a mirror entry)
@@ -812,6 +834,25 @@ router.post(
  *       403: { description: Missing reports:read permission }
  */
 router.get('/reports/pnl', can('reports', 'read'), getProfitAndLoss);
+
+/**
+ * @swagger
+ * /finance/reports/holdings:
+ *   get:
+ *     summary: Where the money is, with the opening part apart (paisa)
+ *     tags: [Finance]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters: [{ in: query, name: business, required: true, schema: { type: string } }]
+ *     responses:
+ *       200: { description: "stock, materials, onTheWay, money, to get/give and opening" }
+ *       404: { description: Not your business }
+ */
+router.get(
+  '/reports/holdings',
+  can('reports', 'read'),
+  validateQuery(businessOnlyQuerySchema),
+  getHoldings
+);
 
 /**
  * @swagger
